@@ -21,7 +21,7 @@ when a fix lands.
 - **Runs:** `690cbbfe-a2e5-4a07-aedf-7d415d417e4d`, `b9428fa6-17d4-42ea-91db-85c62f593e74`
 - **Blueprint:** `implement-feature-deterministic`
 - **Node:** `lint` (deterministic, attempts: 1930+)
-- **Evidence:** `Cannot find module 'N:\Aladeen\.aladeen\worktrees\e2e-test-001\node_modules\typescript\lib\tsc.js'`. Underlying cause of the runaway loop: `git worktree add` does not bring `node_modules`, so the tsc invocation can never resolve.
+- **Evidence:** `Cannot find module '<repo>\.aladeen\worktrees\e2e-test-001\node_modules\typescript\lib\tsc.js'`. Underlying cause of the runaway loop: `git worktree add` does not bring `node_modules`, so the tsc invocation can never resolve.
 - **Suggested next action:** WorktreeManager should opportunistically junction `repoRoot/node_modules` into each new worktree.
 - **Status:** resolved (commit `99b76d4`) — `WorktreeManager.linkNodeModulesIfPresent()`. Validated end-to-end by rerunning the same blueprint: 1.8s success vs prior infinite hang.
 

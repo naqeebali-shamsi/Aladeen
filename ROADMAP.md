@@ -23,23 +23,16 @@ Every agent harness storage we've encountered fits one of these:
 | 4. Vector embeddings + opaque raw store | jcode (?), some custom harnesses | none — needs investigation per tool | unknown |
 | 5. Markdown vault (Obsidian-backed memory) | Hermes v0.14 Obsidian provider, OpenClaw+Obsidian setups, jrcruciani/obsidian-memory-for-ai | new abstraction needed (see below) | ~1 day for the abstraction; ~2 hours per tool after |
 
-### Current state (committed)
+### Current state
 
-- claude-code (shape 1) — `src/observability/ingest/claude-code.ts`
-- opencode (shape 2) — `src/observability/ingest/opencode.ts`
-- codex (shape 1) — `src/observability/ingest/codex.ts`
-- aladeen-runs (shape 1, internal) — `src/observability/ingest/aladeen-runs.ts`
+- Shipped ingesters: Claude Code, Codex, OMP, Cursor, Gemini CLI, opencode, OpenClaw, ChatGPT exports, and Aladeen blueprint runs.
+- Claude Desktop code sessions use the Claude Code importer. Regular Claude Desktop chats and Perplexity are not supported. Antigravity conversations are encrypted and not supported.
+- ChatGPT imports require an explicit export and user confirmation for project links. Cursor timing is approximate.
+- Incremental sync, local coaching, handoffs, cross-project evaluation and file-based hive sharing are available. See the [guide](docs/guide.md).
 
-### Next ingesters (specced below)
+### Next coverage work
 
-| Order | Tool | Shape | Effort | Why this order |
-|-------|------|-------|--------|----------------|
-| 1 | OpenClaw | 1 (JSONL) | ~2h | Largest active OSS user base outside Claude Code; pattern is direct copy of `claude-code.ts` |
-| 2 | Hermes | 2 (SQLite) | ~3h | Nous Research has real adoption; SQLite path mirrors `opencode.ts` |
-| 3 | Ruflo metadata | 3 (wrapper) | ~1h | Free coverage of swarm metadata; sessions themselves already covered by claude-code ingester |
-| 4 | Obsidian vault (`VaultDelta`) | 5 (markdown vault) | ~1 day for abstraction, then ~2h per consumer | Unlocks Hermes-Obsidian memory + every "second-brain" agent setup |
-| 5 | jcode | 4 (TBD) | unknown | Needs source-level investigation of `~/.jcode/` first |
-| 6 | Gemini CLI | 1 (likely) | ~2h | Round out big-three model providers |
+Hermes, Ruflo metadata, Obsidian vaults, and jcode remain prospective work. Their specifications below are proposals, not supported commands.
 
 ---
 
@@ -71,11 +64,11 @@ Hard rules:
 - File paths in `file_change.path` MUST be scrubbed via `Scrubber.scrubPath()` (home → `~`).
 - All `sessionId` strings written to disk MUST round-trip through `sanitizeForFs()` in `storage.ts`.
 - Schema validation via `SessionTraceSchema.safeParse()` MUST happen at the boundary; failures go into `warnings`, not thrown exceptions.
-- Outcome inference SHOULD share the logic in `inferOutcome()` (currently inlined in each ingester; will be promoted to a shared module when the third copy lands — already past that threshold; tracked as cleanup item).
+- Outcome inference SHOULD share the logic in `inferOutcome()` where the source supports it.
 
 ---
 
-## Spec: OpenClaw ingester
+## OpenClaw ingester (shipped; original notes)
 
 **Storage:** `~/.openclaw/agents/<agentId>/sessions/<sessionId>.jsonl`, with `~/.openclaw/agents/<agentId>/sessions/sessions.json` as an index.
 
@@ -110,7 +103,7 @@ Hard rules:
 aladeen ingest openclaw [--path ~/.openclaw]
 ```
 
-**Open questions before implementation:**
+**Original questions for validation:**
 - Confirm exact per-line shape against a live session — OpenClaw skill pack hints at the structure but no canonical schema is published.
 - Does OpenClaw store subagent sessions separately the way Claude Code does (`subagents/` subfolder)? If yes, recursive walk like the Claude Code ingester.
 - File-change detection: OpenClaw's write tool name? Probably `Write` / `Edit` matching Claude Code conventions but should be verified.
@@ -238,9 +231,9 @@ aladeen vault delta <fromSnapshotId> <toSnapshotId>
 
 ---
 
-## Spec: Gemini CLI (lightweight follow-up)
+## Gemini CLI ingester (shipped)
 
-Likely shape 1 (JSONL per session under `~/.gemini/` or `~/.config/gemini/`). Format probably mirrors the existing patterns. Effort ~2 hours. Confirm storage layout before implementing.
+Gemini CLI sessions are imported from the local Gemini data directory. Empty session shells are skipped.
 
 ---
 
@@ -250,14 +243,7 @@ Likely shape 1 (JSONL per session under `~/.gemini/` or `~/.config/gemini/`). Fo
 
 ### Channel 1 — npm
 
-`npm install -g aladeen` should Just Work on macOS / Linux / Windows. Today the build does — needs:
-- `package.json` `bin` entry pointing at `dist/cli.js`
-- `prepublishOnly` script enforcing typecheck + tests + build
-- Engine field pinning Node ≥ 20
-- README updated with one-line install command
-- Pinned `engines.node` so npm refuses to install on unsupported versions
-
-**Effort:** ~1 hour.
+The package declares the CLI and MCP binaries, Node 20 or newer, and a prepublish check. Continue validating installation across supported platforms and keep package contents aligned with the documentation.
 
 ### Channel 2 — MCP server bundle
 
@@ -267,9 +253,7 @@ Package Aladeen as an MCP server (separate from the CLI), advertised in:
 - opencode's plugin registry
 - Codex's MCP / extension surface (if/when one ships)
 
-This is the previously-deferred MCP work. Tools to expose: `query_failure_patterns`, `replay_fingerprint`, `warn_known_failures`, `get_session_history`. Resources: `aladeen://digests`, `aladeen://sessions/<id>`, `aladeen://learnings`.
-
-**Effort:** ~1 day for MVP (two tools + two resources).
+The local stdio MCP server is shipped as `aladeen-mcp`, with failure analysis, lessons, coaching and handoff tools. See the [MCP guide](docs/guide.md#mcp-setup). Marketplace submissions remain open.
 
 ### Channel 3 — harness plugin packages
 
@@ -305,27 +289,21 @@ A read-only web dashboard that takes uploaded `.aladeen/ingested/` tarballs and 
 
 1. **Schema migration policy.** When `SessionTrace.schemaVersion` bumps to '2', what happens to on-disk `.trace.json` files? Reingest from source (clean but expensive) or migrate in place? Pick before shipping the first breaking change.
 2. **Tool-name normalization.** `Write` vs `write` vs `write_file` across providers is going to bite when bucket sizes grow. Either normalize at ingest (lossy) or maintain a per-provider→canonical map (verbose). Defer until the third-party data starts colliding.
-3. **License.** README says "no license claimed yet." Pick one before npm publish. MIT keeps it permissive; AGPL keeps any hosted-fork honest. The hosted-dashboard monetization path would push toward AGPL.
+3. **License.** The project uses MIT. Revisit any licensing implications before offering a hosted service.
 4. **Telemetry.** Anonymous usage metrics (which harness, how many sessions ingested, never the content) would surface real adoption signals. Privacy-default-off; opt-in flag in config.
-5. **Maintenance load** of N ingesters. Vendor formats change; each ingester needs a smoke test in CI against a fixture session. Acceptable today (4 ingesters), going to hurt at 10+. Budget for it now.
+5. **Maintenance load** of N ingesters. Vendor formats change; maintain representative fixtures and validation as coverage grows.
 
 ---
 
-## Suggested execution order (1-2 weeks of focused work)
+## Suggested execution order
 
 | Week | Deliverable |
 |------|-------------|
-| 1.1 | OpenClaw ingester + smoke test against a real session |
-| 1.2 | Hermes ingester + smoke test against a real DB |
-| 1.3 | Ruflo metadata extension |
-| 1.4 | Gemini CLI ingester |
-| 1.5 | Promote shared `inferOutcome()` and `classifyError()` to common modules; CI fixture for each ingester |
-| 1.6 | npm publish (Channel 1) |
-| 2.1 | VaultDelta abstraction + Obsidian file-walking ingester |
-| 2.2 | Hermes Obsidian REST bridge |
-| 2.3 | jcode investigation, then ingester or doc-the-gap |
-| 2.4 | MCP server MVP (Channel 2) |
-| 2.5 | Claude Code skill + opencode plugin wrappers (Channel 3, partial) |
-| 2.6 | Marketplace submissions (Channel 4) |
+| Next | Validate shipped ingesters against representative source formats |
+| Next | Hermes investigation and ingester |
+| Next | Ruflo metadata extension |
+| Later | VaultDelta abstraction and Obsidian integration |
+| Later | jcode investigation, then ingester or document the gap |
+| Later | Harness wrappers and marketplace submissions |
 
-End state: every harness in active use is supported, Aladeen is listed in 4+ marketplaces, and the codebase has a clean substrate to add a sixth or seventh harness in a couple of hours without architectural changes.
+The goal is broader useful coverage and discoverability, while documenting unsupported sources and maintaining the existing importers.

@@ -73,3 +73,9 @@ Completed milestone 1 with four parallel workers and an independent integration 
 Files added: src/learning/{scope.ts,scope.test.ts,evidence.ts,evidence.test.ts}. Changes also cover lesson schema/detectors/consolidation, reviewer, measurement, learning orchestration, actuation, Claude ingest, path scrubber, CLI/daemon and related tests. Existing unrelated local work remains preserved and all changes remain uncommitted. No real user sessions were ingested, no real guidance block was updated, and no release or scheduled task was installed.
 
 Known limits: source transcript files are locally trusted rather than authenticated. Freshness is based on source session timestamps, not individual supporting event timestamps; a resumed session can contain older events. Project identity is local and directory-based; aliases, subdirectories and worktrees are not inferred to be one repository. Semantic owner-rule conflict checks, contextual personal preferences, versioned reversible trials and verified environment repairs remain later milestones.
+
+### Delivery update (2026-12-29)
+
+This delivery extends project identity and cross-tool evidence, adds cross-project transfer checks, and makes lesson verification more conservative. These build on the scope and measurement work in milestone 1 and provide evaluation tools relevant to milestone 5; they do not complete the remaining milestones.
+
+Owner-rule conflict checks, reversible versioned trials and decision histories, contextual preference learning, verified repair experiments, and a held-out repair evaluation remain open. Source transcripts are not authenticated, and observational evidence does not prove causation.

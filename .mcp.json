@@ -13,7 +13,7 @@
     },
     "aladeen": {
       "command": "node",
-      "args": ["N:/Aladeen/dist/mcp/cli.js"]
+      "args": ["dist/mcp/cli.js"]
     }
   }
 }

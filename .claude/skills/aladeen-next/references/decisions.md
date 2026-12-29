@@ -152,3 +152,16 @@ only its `Status:` line — do not delete or reorder.
 **Signals consulted:** open postrun (1, stale/deferred ×5), roadmaps (old M1–M5 fully test-backed; new ROADMAP Coverage gaps), recent runs (8, no new signal — no agentic runs post-pivot), recent git (last 14d = this session's dashboard+remedy+security, all server-side tested, client UNtested), prior decisions (5 invocations, all engine/TUI test picks — zero overlap with the new client surface), source-vs-test map.
 
 **Notes:** Signal-landscape shift — every prior pick targeted the orchestrator-era engine; the whole observability/dashboard/remedy surface added this session is the new frontier, and its CLIENT half is the one piece that escaped the test net. The "code-backed, no asserting test" signal (now 4/4 clean) points straight at it. Non-code item out of scope for a pick: PR #2 (dashboard + actionable replay) is open/unmerged — reviewing/merging it is the obvious Distribution-side next step, but that's the developer's call.
+
+---
+
+## 2026-05-30 — 3 picks (seventh invocation — post v0.1.0 npm launch)
+
+**Picks:**
+1. **Tool-name normalization across providers** (score: 5) — `Status: suggested`
+2. **Test/build CI workflow + per-ingester fixture gate** (score: 4) — `Status: suggested`
+3. **Gemini CLI ingester (round out big-three)** (score: 4) — `Status: suggested`
+
+**Signals consulted:** roadmap (Stage 1 Coverage gaps: Gemini/Hermes/Obsidian; Stage 2 Channel 1 npm = DONE this session via v0.1.0, Channel 2 MCP done, Channels 3–4 open); README Known Limits (tool-name non-normalization, classifier defaults `tool_error`, size-1 buckets); open postrun (1 — `second-real-agentic-run-success`, dead post-pivot); recent runs (8, all pre-pivot, no new signal — Aladeen runs no agents now); recent git (release-prep + fatal-error-classify + lint, all tested); prior decisions (Gemini pick still `suggested`; "code-backed, no-test" signal exhausted on engine+client); CI inventory (`.github/workflows/` = only `secret-scan.yml`, no test/build CI).
+
+**Notes:** Phase shift — **v0.1.0 is PUBLIC as of this session.** Dominant signal flipped from "harden/test what exists" (engine era, now exhausted) to roadmap Coverage/Distribution + the README's own learning-layer weaknesses. Strategic fork raised to the developer for v0.2.0: **Coverage** (more ingesters) vs **Distribution** (plugin wrappers/marketplace) vs **Sharpen-core** (make report/remedy actually useful on the ~199 real sessions already ingested). Recommended Sharpen-core first — amplifying a data-starved differentiator via coverage/distribution is premature. The `second-real-agentic-run-success` postrun pattern has been the lone "open" entry for 6 invocations and is dead post-pivot; recommend flipping it to `resolved (won't-fix: pre-pivot signal)` in learnings.md.
