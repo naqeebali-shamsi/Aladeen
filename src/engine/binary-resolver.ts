@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { delimiter, extname, isAbsolute, join, posix, win32 } from 'node:path';
+import { delimiter, extname, isAbsolute, posix, win32 } from 'node:path';
 
 /**
  * Resolve a CLI binary name to an absolute path on Windows.
@@ -69,7 +69,7 @@ export function resolveBinaryWith(
   for (const dir of pathDirs) {
     if (!dir) continue;
     for (const ext of pathExts) {
-      const candidate = join(dir, name + ext);
+      const candidate = win32.join(dir, name + ext);
       if (exists(candidate)) return candidate;
     }
   }

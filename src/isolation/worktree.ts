@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import { mkdir, rm, stat, symlink, lstat, unlink } from 'node:fs/promises';
+import { mkdir, realpath, rm, stat, symlink, lstat, unlink } from 'node:fs/promises';
 
 const execFileAsync = promisify(execFile);
 
@@ -154,7 +154,10 @@ export class WorktreeManager {
     await this.ensureGitRepo();
 
     const { stdout } = await this.git('worktree', 'list', '--porcelain');
-    return this.parsePorcelain(stdout);
+    // Git reports physical paths, which differ from ours when the repo is
+    // reached through a link or a Windows short name.
+    const physicalRoot = await realpath(this.worktreeRoot).catch(() => this.worktreeRoot);
+    return this.parsePorcelain(stdout, [this.worktreeRoot, physicalRoot]);
   }
 
   /** Remove a worktree by task ID. */
@@ -241,7 +244,7 @@ export class WorktreeManager {
   }
 
   /** Parse `git worktree list --porcelain` output, filtering to aladeen-managed worktrees. */
-  private parsePorcelain(output: string): WorktreeInfo[] {
+  private parsePorcelain(output: string, roots: string[]): WorktreeInfo[] {
     const results: WorktreeInfo[] = [];
     const blocks = output.split('\n\n').filter(Boolean);
 
@@ -268,7 +271,7 @@ export class WorktreeManager {
 
       // Verify the worktree is under our managed directory
       const normalized = path.normalize(wtPath);
-      if (!normalized.startsWith(path.normalize(this.worktreeRoot))) {
+      if (!roots.some((root) => normalized.startsWith(path.normalize(root) + path.sep))) {
         continue;
       }
 

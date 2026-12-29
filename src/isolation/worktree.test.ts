@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, rm, stat, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, stat, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { WorktreeManager } from './worktree.js';
@@ -63,5 +63,15 @@ describe('WorktreeManager — node_modules survives worktree removal', () => {
     const wtRoot = path.join(repoRoot, '.aladeen', 'worktrees');
     const remaining = await readdir(wtRoot).catch(() => []);
     expect(remaining).not.toContain('survive-test');
+  });
+
+  it('finds and removes worktrees of a repo reached through a link', async () => {
+    const alias = path.join(tmp, 'alias');
+    await symlink(repoRoot, alias, 'junction');
+    const mgr = new WorktreeManager(alias);
+    await mgr.create('linked');
+    expect((await mgr.list()).map((worktree) => worktree.taskId)).toEqual(['linked']);
+    await mgr.remove('linked');
+    expect(await mgr.list()).toEqual([]);
   });
 });
