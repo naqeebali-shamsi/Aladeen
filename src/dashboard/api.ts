@@ -8,6 +8,7 @@
 // Mirrors the rollups the text `report.ts` and `replay.ts` already produce, so
 // the dashboard and the CLI never disagree about what the corpus contains.
 
+import path from 'node:path';
 import {
   ERROR_CLASSES,
   type RunDigest,
@@ -338,9 +339,7 @@ function coverage(digests: RunDigest[]): Coverage {
 // ── Small helpers (kept local; mirror report.ts so behaviour matches the CLI) ──
 
 export function basename(p: string): string {
-  const cleaned = p.replace(/[\\/]+$/, '');
-  const idx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
-  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
+  return path.win32.basename(p);
 }
 
 function countBy(items: string[]): Record<string, number> {

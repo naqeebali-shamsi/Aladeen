@@ -55,6 +55,30 @@ describe('OpencodeIngester.ingestSession', () => {
     expect(result.trace.agentCli.name).toBe('opencode');
   });
 
+  it.each([
+    ['"run the task"', 'script'],
+    ['""', 'script'],
+    ['"unfinished', 'human'],
+    ['run "the task"', 'human'],
+    ['run the task', 'human'],
+  ])('classifies the first user text %s', async (text, expected) => {
+    const sqlExec = makeSqlExec({
+      message: [
+        { id: 'first', data: JSON.stringify({ role: 'user' }) },
+        { id: 'second', data: JSON.stringify({ role: 'user' }) },
+      ],
+      part: [
+        { id: 'p1', message_id: 'first', time_created: 1, data: JSON.stringify({ type: 'text', text }) },
+        { id: 'p2', message_id: 'second', time_created: 2, data: JSON.stringify({ type: 'text', text: '"later"' }) },
+      ],
+    });
+    const ingester = new OpencodeIngester({ sqlExec });
+    const trace = (await ingester.ingestSession('/fake/db', baseSession)).trace;
+    expect(trace.client?.initiator).toBe(expected);
+    const child = (await ingester.ingestSession('/fake/db', { ...baseSession, parent_id: 'parent' })).trace;
+    expect(child.client?.initiator).toBe('subagent');
+  });
+
   it('tags user_message.origin from the text shape', async () => {
     const sqlExec = makeSqlExec({
       message: [
@@ -175,6 +199,35 @@ describe('OpencodeIngester.ingestSession', () => {
     const ingester = new OpencodeIngester({ sqlExec });
     const out = await ingester.listSessions('/fake/db');
     expect(out).toEqual([baseSession]);
+  });
+
+  it.each([
+    [true, 'completed'],
+    [false, 'errored'],
+  ])('orders provider errors before later recovery: %s', async (recovered, outcome) => {
+    const sqlExec = makeSqlExec({
+      message: [
+        { id: 'prompt', time_created: 0, time_updated: 0, data: JSON.stringify({ role: 'user' }) },
+        { id: 'failed', time_created: 1, time_updated: 2,
+          data: JSON.stringify({ role: 'assistant', error: { name: 'ProviderError', data: { message: 'request failed' } } }) },
+        ...(recovered ? [{ id: 'recovered', time_created: 3, time_updated: 4,
+          data: JSON.stringify({ role: 'assistant' }) }] : []),
+      ],
+      part: [
+        { id: 'ask', message_id: 'prompt', time_created: 0, data: JSON.stringify({ type: 'text', text: 'go' }) },
+        { id: 'attempt', message_id: 'failed', time_created: 1,
+          data: JSON.stringify({ type: 'text', text: 'Trying' }) },
+        ...(recovered ? [{ id: 'answer', message_id: 'recovered', time_created: 3,
+          data: JSON.stringify({ type: 'text', text: 'Done' }) }] : []),
+      ],
+    });
+    const ingester = new OpencodeIngester({ sqlExec });
+    const trace = (await ingester.ingestSession('/fake/db', { ...baseSession, time_updated: 1_700_000_000_000 })).trace;
+    expect(trace.outcome).toBe(outcome);
+    expect(trace.events.map((event) => event.kind)).toEqual(recovered
+      ? ['session_start', 'user_message', 'agent_message', 'error', 'agent_message', 'session_end']
+      : ['session_start', 'user_message', 'agent_message', 'error', 'session_end']);
+    expect(trace.events.map((event) => event.seq)).toEqual(trace.events.map((_, index) => index));
   });
 
   it('classifies a message-level provider error as errored and emits a fatal error event', async () => {

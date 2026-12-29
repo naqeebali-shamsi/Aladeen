@@ -8,6 +8,7 @@ import {
   type SessionOutcome,
 } from '../session-trace.js';
 import { Scrubber } from '../scrubber.js';
+import { ProjectResolver } from '../project-identity.js';
 import { parseJsonl } from './_shared/jsonl.js';
 import { inferOutcome } from './_shared/outcome.js';
 import { classifyError } from './_shared/classify-error.js';
@@ -82,7 +83,7 @@ export interface OpenClawIngestResult {
 }
 
 export class OpenClawIngester {
-  constructor(private readonly scrubber: Scrubber = new Scrubber()) {}
+  constructor(private readonly scrubber: Scrubber = new Scrubber(), _resolver: ProjectResolver = new ProjectResolver()) {}
 
   // Walk an OpenClaw root or a specific agent's sessions directory. Tolerant
   // of either layout because users may pass --path either way.
@@ -314,6 +315,7 @@ export class OpenClawIngester {
       sessionId: `openclaw:${source.sessionId}`,
       parentSessionId: source.agentId ? `openclaw-agent:${source.agentId}` : undefined,
       agentCli: { name: 'openclaw' },
+      client: { app: 'openclaw', initiator: 'unknown' },
       workspace: {
         cwdScrubbed: source.agentId ? `~/.openclaw/agents/${source.agentId}` : '(unknown)',
         gitRepoNameHash: source.agentId

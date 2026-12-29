@@ -47,6 +47,20 @@ describe('projectIdForPath', () => {
 });
 
 describe('projectIdForTrace', () => {
+  it('prefers resolved identity even when legacy cwd is unreliable', () => {
+    const input = trace('cursor', '~/fixture');
+    input.scrubbing.passes = [];
+    input.workspace.projectId = `project:${'a'.repeat(64)}`;
+    expect(projectIdForTrace(input)).toBe(input.workspace.projectId);
+  });
+
+  it.each(['omp', 'gemini-cli'])('uses the cwd fallback for %s', (provider) => {
+    expect(projectIdForTrace(trace(provider, '/fixture/repo'))).toBe(projectIdForPath('/fixture/repo'));
+  });
+
+  it.each(['cursor', 'chatgpt'])('does not infer a project from %s cwd', (provider) => {
+    expect(projectIdForTrace(trace(provider, '/fixture/repo'))).toBeUndefined();
+  });
   it('does not trust legacy home replacements embedded inside an absolute path', () => {
     const input = trace('codex', '/fixture/~/repo');
     input.scrubbing.passes = [{ reason: 'path-home', version: '1' }];

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { buildServer } from './server.js';
 import { IngestStorage } from '../observability/storage.js';
 import { LessonStore } from '../learning/store.js';
+import { ProjectResolver } from '../observability/project-identity.js';
 import { consolidate } from '../learning/consolidate.js';
 import type { LessonCandidate } from '../learning/detectors.js';
 import type { RunDigest, SessionTrace } from '../observability/session-trace.js';
@@ -114,7 +116,7 @@ async function captureRegistrations(storage: IngestStorage, lessonStore?: Lesson
     return (origRegisterResource as unknown as (...a: unknown[]) => unknown).apply(this, args);
   } as typeof McpServer.prototype.registerResource;
   try {
-    buildServer({ storage, lessonStore });
+    buildServer({ storage, lessonStore, repoRoot: path.dirname(storage.dataDir) });
   } finally {
     McpServer.prototype.registerTool = origRegisterTool;
     McpServer.prototype.registerResource = origRegisterResource;
@@ -144,7 +146,7 @@ async function seedLessons(repoRoot: string): Promise<LessonStore> {
   const store = new LessonStore(repoRoot);
   const { lessons } = consolidate(
     [],
-    [lessonCandidate('s1'), lessonCandidate('s2')],
+    [lessonCandidate('s1'), lessonCandidate('s2')].map(candidate => ({ ...candidate, projectId: new ProjectResolver().resolve(repoRoot)!.projectId })),
     { now: new Date('2026-06-12T12:00:00.000Z') },
   );
   await store.writeAll(lessons);
@@ -152,6 +154,21 @@ async function seedLessons(repoRoot: string): Promise<LessonStore> {
 }
 
 describe('MCP server', () => {
+  it('registers handoff and coaching tools and reports the package version', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-mcp-'));
+    try {
+      const captured = await captureRegistrations(new IngestStorage(tmp));
+      for (const name of ['save_handoff', 'resume_project', 'coach_tip', 'coach_report', 'suggest_setup', 'project_threads']) {
+        expect(captured.tools.has(name)).toBe(true);
+      }
+      const server = buildServer({ repoRoot: tmp, homeDir: tmp });
+      const implementation = server.server as unknown as { _serverInfo: { version: string } };
+      const pkg = createRequire(import.meta.url)('../../package.json') as { version: string };
+      expect(implementation._serverInfo.version).toBe(pkg.version);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
   it('query_failure_patterns returns formatted report text + structured count', async () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-mcp-'));
     try {
@@ -324,6 +341,35 @@ describe('MCP server', () => {
     }
   });
 
+  it('keeps lessons scoped to the requested project and reports unscoped exclusions', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-mcp-'));
+    try {
+      const store = await seedLessons(tmp);
+      const other = path.join(tmp, 'other');
+      const otherId = new ProjectResolver().resolve(other)!.projectId;
+      const candidates = [
+        { ...lessonCandidate('foreign'), projectId: otherId, statement: 'Foreign lesson only.' },
+        { ...lessonCandidate('unknown'), statement: 'Unscoped lesson only.' },
+      ];
+      await store.writeAll(consolidate([], candidates, { now: new Date('2026-06-12T12:00:00.000Z') }).lessons);
+      const captured = await captureRegistrations(new IngestStorage(tmp), store);
+      const tool = captured.tools.get('query_lessons')!.handler;
+      const result = await tool({});
+      expect(JSON.stringify(result)).not.toContain('Foreign lesson only');
+      expect(JSON.stringify(result)).not.toContain('Unscoped lesson only');
+      expect(result.content[0].text).toContain('Lessons excluded without a project: 1');
+      expect(result.structuredContent.totalLessons).toBe(1);
+      const foreign = await tool({ project_path: other });
+      expect(foreign.content[0].text).toContain('Foreign lesson only');
+      expect(JSON.stringify(foreign)).not.toContain('Bash calls fail repeatedly');
+      const unresolved = await tool({ project_path: path.parse(tmp).root });
+      expect(unresolved.isError).toBe(true);
+      expect(unresolved.content[0].text).toContain('project_path');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('query_lessons returns ranked lessons with markdown + structured content', async () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-mcp-'));
     try {
@@ -341,6 +387,28 @@ describe('MCP server', () => {
       expect(lessons[0].id).toBeTruthy();
       expect(lessons[0].status).toBe('corroborated'); // 2 distinct sessions
       expect(lessons[0].statement).toContain('Bash');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('includes statistical measurement details in structured lessons', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-mcp-'));
+    try {
+      const lessonStore = await seedLessons(tmp);
+      const [lesson] = await lessonStore.list();
+      lesson.measurement = {
+        computedAt: '2026-06-12T12:00:00.000Z', appliedAt: '2026-05-01T00:00:00.000Z',
+        preSessions: 10, preExhibiting: 4, preRate: 0.4,
+        postSessions: 10, postExhibiting: 2, postRate: 0.2,
+        excludedNoTimestamp: 0, verdict: 'insufficient-data',
+        pValue: 0.4, sessionsNeeded: 80, driftedDimensions: ['app'],
+      };
+      await lessonStore.write(lesson);
+      const captured = await captureRegistrations(new IngestStorage(tmp), lessonStore);
+      const result = await captured.tools.get('query_lessons')!.handler({});
+      const lessons = result.structuredContent.lessons as Array<{ measurement: Record<string, unknown> }>;
+      expect(lessons[0].measurement).toMatchObject({ pValue: 0.4, sessionsNeeded: 80, driftedDimensions: ['app'] });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

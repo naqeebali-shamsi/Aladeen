@@ -61,6 +61,14 @@ export const DEFAULT_DECAY_PARAMS: DecayParams = {
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+// Ranking favors recurring problems; forgetting separately controls lifecycle.
+export function relevanceScore(input: { sessionCount: number; lastSeenMs: number | null }, now: Date): number {
+  const ageDays = input.lastSeenMs === null ? null : Math.max(0, (now.getTime() - input.lastSeenMs) / MS_PER_DAY);
+  // Below one session, so recency only orders patterns that recur equally often.
+  const recency = ageDays === null ? 0.5 : 0.5 * Math.pow(2, -ageDays / 30);
+  return Math.log1p(input.sessionCount + recency);
+}
+
 function clamp01(x: number): number {
   if (Number.isNaN(x)) return 0;
   return Math.min(1, Math.max(0, x));

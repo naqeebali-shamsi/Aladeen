@@ -22,6 +22,9 @@ export const SOURCE_KINDS = [
   'aladeen-execution-state',
   'openclaw-session',
   'hermes-session',
+  'omp-session',
+  'cursor-transcript',
+  'chatgpt-export',
 ] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 
@@ -189,6 +192,27 @@ export const SessionEventSchema = z.discriminatedUnion('kind', [
 ]);
 export type SessionEvent = z.infer<typeof SessionEventSchema>;
 
+// Who opened the session. Coaching and prompt analysis may only judge
+// 'human' sessions; everything else is the machine talking to itself.
+export const SESSION_INITIATORS = ['human', 'script', 'subagent', 'unknown'] as const;
+export type SessionInitiator = (typeof SESSION_INITIATORS)[number];
+
+// The four labels are separate on purpose: one app can drive several
+// providers and models, so "app X did better" may really mean "model Y did".
+export const SessionClientSchema = z.object({
+  // Surface the user worked in: 'claude-code-cli', 'claude-desktop',
+  // 'codex-desktop', 'codex-cli', 'omp', 'cursor', 'gemini-cli', 'chatgpt', ...
+  // agentCli.name stays the log format/provider family used by lesson scope.
+  app: z.string().min(1),
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),   // the model with the most assistant turns
+  initiator: z.enum(SESSION_INITIATORS),
+});
+export type SessionClient = z.infer<typeof SessionClientSchema>;
+
+export const PROJECT_ID_SOURCES = ['git-remote', 'git-history', 'cwd', 'user-confirmed'] as const;
+export type ProjectIdSource = (typeof PROJECT_ID_SOURCES)[number];
+
 // Outcome is derived at ingest time from the event stream. Keep small and
 // orthogonal so the classifier doesn't have to second-guess.
 export const SESSION_OUTCOMES = [
@@ -227,7 +251,15 @@ export const SessionTraceSchema = z.object({
     cwdScrubbed: z.string(),
     gitRepoNameHash: z.string().optional(),  // hash, not name
     gitBranch: z.string().nullable().optional(),
+    // Cross-app identity resolved at ingest (project-identity.ts). Absent on
+    // older traces, which fall back to the lexical cwd identity in scope.ts.
+    projectId: z.string().regex(/^project:[a-f0-9]{64}$/).optional(),
+    projectIdSource: z.enum(PROJECT_ID_SOURCES).optional(),
+    // Local display name only. Never leaves the machine, never exported.
+    projectLabel: z.string().optional(),
   }),
+  // Absent on traces ingested before the labels existed.
+  client: SessionClientSchema.optional(),
   startedAt: z.string().datetime().optional(),
   endedAt: z.string().datetime().optional(),
   outcome: z.enum(SESSION_OUTCOMES),

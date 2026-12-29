@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -7,7 +7,9 @@ import {
   type SessionTrace,
 } from '../session-trace.js';
 import { Scrubber } from '../scrubber.js';
-import { parseJsonl } from './_shared/jsonl.js';
+import { parseJsonl, readJsonlFile, type RawLine } from './_shared/jsonl.js';
+import { dominantModel, providerForModel } from './_shared/labels.js';
+import { ProjectResolver } from '../project-identity.js';
 import { inferOutcome } from './_shared/outcome.js';
 import { classifyError } from './_shared/classify-error.js';
 import { classifyUserMessageOrigin } from './_shared/classify-origin.js';
@@ -28,15 +30,8 @@ import { classifyUserMessageOrigin } from './_shared/classify-origin.js';
 // markers. Reasoning items are dropped, same policy as the other
 // ingesters.
 //
-// Known limit: file_change synthesis is intentionally not implemented.
-// Codex routes all file ops through `shell_command`, so detecting writes
-// requires parsing arbitrary shell strings (cat > FILE, tee, git apply,
-// here-docs…). That's a fragile heuristic with high false-positive risk;
-// defer until a cleaner signal lands. The fingerprint and tool-usage
-// rollups still work because the failure-rate and tool-name dimensions
-// fire regardless.
-
-const SHELL_OUTPUT_EXIT_RE = /^Exit code:\s*(-?\d+)/m;
+// Successful patch calls supply explicit file changes. Arbitrary shell
+// commands are not parsed for writes.
 
 interface SessionMetaPayload {
   id?: string;
@@ -44,7 +39,9 @@ interface SessionMetaPayload {
   cwd?: string;
   originator?: string;
   cli_version?: string;
-  source?: string;
+  source?: string | { subagent?: { thread_spawn?: { parent_thread_id?: string } } };
+  parent_thread_id?: string;
+  git?: { branch?: string; repository_url?: string };
   model_provider?: string;
 }
 
@@ -53,12 +50,13 @@ interface FunctionCallPayload {
   name?: string;
   call_id?: string;
   arguments?: string;       // JSON-encoded string
+  input?: string;
 }
 
 interface FunctionCallOutputPayload {
   type: 'function_call_output';
   call_id?: string;
-  output?: string;
+  output?: unknown;
 }
 
 interface MessagePayload {
@@ -74,7 +72,10 @@ export interface CodexIngestResult {
 }
 
 export class CodexIngester {
-  constructor(private readonly scrubber: Scrubber = new Scrubber()) {}
+  constructor(
+    private readonly scrubber: Scrubber = new Scrubber(),
+    private readonly resolver: ProjectResolver = new ProjectResolver(),
+  ) {}
 
   // Walk a Codex sessions root and return every rollout-*.jsonl found.
   // The on-disk layout is YYYY/MM/DD/rollout-*.jsonl, but we tolerate any
@@ -102,13 +103,16 @@ export class CodexIngester {
   }
 
   async ingestFile(filePath: string): Promise<CodexIngestResult> {
-    const text = await readFile(filePath, 'utf-8');
+    const lines = await readJsonlFile(filePath);
     const stats = await stat(filePath);
-    return this.ingestText(text, filePath, { mtime: stats.mtime });
+    return this.ingestLines(lines, filePath, { mtime: stats.mtime });
   }
 
   ingestText(text: string, filePath: string, opts: { mtime?: Date } = {}): CodexIngestResult {
-    const lines = parseJsonl(text);
+    return this.ingestLines(parseJsonl(text), filePath, opts);
+  }
+
+  private ingestLines(lines: RawLine[], filePath: string, opts: { mtime?: Date }): CodexIngestResult {
     const events: SessionEvent[] = [];
     const skippedTypes: Record<string, number> = {};
     const warnings: string[] = [];
@@ -117,6 +121,11 @@ export class CodexIngester {
     const nextSeq = () => seq++;
 
     let meta: SessionMetaPayload = {};
+    let sawMeta = false;
+    const models: string[] = [];
+    const patches = new Map<string, Array<{ action: 'edit' | 'create' | 'delete'; path: string }>>();
+    const changedFiles: string[] = [];
+    const commands = new Map<string, string>();
     let sessionStartTs: string | undefined;
     let lastTs: string | undefined;
     let cliVersion: string | undefined;
@@ -143,10 +152,13 @@ export class CodexIngester {
       const payload = (raw['payload'] as Record<string, unknown> | undefined) ?? {};
 
       if (type === 'session_meta') {
-        meta = payload as SessionMetaPayload;
-        cliVersion = meta.cli_version;
-        if (meta.timestamp && (!sessionStartTs || meta.timestamp < sessionStartTs)) {
-          sessionStartTs = meta.timestamp;
+        if (!sawMeta) {
+          sawMeta = true;
+          meta = payload as SessionMetaPayload;
+          cliVersion = meta.cli_version;
+          if (meta.timestamp && (!sessionStartTs || meta.timestamp < sessionStartTs)) {
+            sessionStartTs = meta.timestamp;
+          }
         }
         continue;
       }
@@ -164,6 +176,7 @@ export class CodexIngester {
         continue;
       }
       if (type === 'turn_context') {
+        if (typeof payload['model'] === 'string') models.push(payload['model']);
         skippedTypes['turn_context'] = (skippedTypes['turn_context'] ?? 0) + 1;
         continue;
       }
@@ -207,8 +220,26 @@ export class CodexIngester {
           const callId = fc.call_id;
           const name = fc.name;
           if (!callId || !name) break;
-          const argsObj = parseFunctionCallArgs(fc.arguments);
+          const input = fc.input ?? fc.arguments;
+          const argsObj: Record<string, unknown> = payloadType === 'custom_tool_call' && name === 'exec' && input !== undefined
+            ? { input }
+            : parseFunctionCallArgs(input);
           const scrubbedArgs = this.scrubber.scrubArgs(argsObj);
+          if (typeof argsObj['command'] === 'string') commands.set(callId, argsObj['command']);
+          if (payloadType === 'custom_tool_call' && (name === 'apply_patch' || name === 'exec') && input) {
+            const patchText = (typeof argsObj['input'] === 'string' ? argsObj['input'] : input)
+              // An escaped newline is followed by a patch marker; `\new-file` in a Windows path is not.
+              .replace(/\\+(?:r\\+n|n)(?=\*\*\*|@@|[+\- ]|$)/g, '\n');
+            const changes: Array<{ action: 'edit' | 'create' | 'delete'; path: string }> = [];
+            for (const match of patchText.includes('*** Begin Patch')
+              ? patchText.matchAll(/^\*\*\* (Update|Add|Delete) File: (.+)\r?$/gm) : []) {
+              changes.push({
+                action: match[1] === 'Update' ? 'edit' : match[1] === 'Add' ? 'create' : 'delete',
+                path: match[2].replace(/\\{2,}/g, '\\'),
+              });
+            }
+            if (changes.length > 0) patches.set(callId, changes);
+          }
           events.push({
             kind: 'tool_call',
             seq: nextSeq(),
@@ -224,12 +255,12 @@ export class CodexIngester {
         case 'custom_tool_call_output': {
           const out = payload as unknown as FunctionCallOutputPayload;
           if (!out.call_id) break;
-          const rawOut = typeof out.output === 'string' ? out.output : '';
-          const exitMatch = SHELL_OUTPUT_EXIT_RE.exec(rawOut);
-          // For shell_command the convention is "Exit code: N\n..." in
-          // the first line. For other tools we don't have a uniform signal,
-          // so absent an explicit "Exit code:" prefix we default to ok=true.
-          const ok = exitMatch ? exitMatch[1] === '0' : true;
+          const rawOut = extractOutputText(out.output);
+          const { header, exitCode, commandOutput, running, failed } = inspectOutput(out.output, rawOut);
+          const noMatch = exitCode === 1 && !commandOutput.trim()
+            && /^(?:rg|grep|findstr)(?:\s|$)/i.test(commands.get(out.call_id)?.trimStart() ?? '');
+          const ok = running || (!failed && (exitCode === undefined || exitCode === 0 || noMatch)
+            && !(patches.has(out.call_id) && /^(?:Failed to|Error:|error:|Invalid patch)/.test(rawOut)));
           const scrubbed = rawOut ? this.scrubber.scrubOutput(rawOut).text : undefined;
           events.push({
             kind: 'tool_result',
@@ -239,8 +270,23 @@ export class CodexIngester {
             callId: out.call_id,
             ok,
             output: scrubbed,
-            errorClass: ok ? undefined : classifyError(rawOut),
+            errorClass: ok ? undefined : classifyError(`${header}\n${rawOut.slice(-2000)}`),
           });
+          if (ok && !running) {
+            for (const change of patches.get(out.call_id) ?? []) {
+              changedFiles.push(change.path);
+              events.push({
+                kind: 'file_change',
+                seq: nextSeq(),
+                timestamp: ts,
+                source: srcRef(lineNumber),
+                ...change,
+                path: this.scrubber.scrubPath(change.path),
+              });
+            }
+          }
+          patches.delete(out.call_id);
+          commands.delete(out.call_id);
           break;
         }
         case 'reasoning':
@@ -264,9 +310,29 @@ export class CodexIngester {
       mtime: opts.mtime,
     });
 
+    const source = meta.source;
+    const subagent = typeof source === 'object' && source !== null && 'subagent' in source;
+    const parentId = (typeof source === 'object' && source !== null
+      ? source.subagent?.thread_spawn?.parent_thread_id : undefined) ?? meta.parent_thread_id;
+    const app = meta.originator === 'Codex Desktop' ? 'codex-desktop'
+      : meta.originator === 'codex_exec' || source === 'exec' ? 'codex-exec'
+        : meta.originator === 'codex_vscode' ? 'codex-ide'
+          : meta.originator === 'codex_cli_rs' || source === 'cli' ? 'codex-cli' : 'codex';
+    const model = dominantModel(models);
+    const identity = (meta.cwd ? this.resolver.resolve(meta.cwd, { remoteUrl: meta.git?.repository_url }) : undefined)
+      ?? this.resolver.resolveFromFiles(changedFiles, meta.cwd);
     const trace: SessionTrace = {
       schemaVersion: '1',
       sessionId: `codex:${meta.id ?? path.basename(filePath, '.jsonl')}`,
+      parentSessionId: subagent && parentId ? `codex:${parentId}` : undefined,
+      client: {
+        app,
+        initiator: !sawMeta ? 'unknown' : subagent ? 'subagent'
+          : app === 'codex-exec' || !events.some((event) => event.kind === 'user_message' && event.origin === 'human')
+            ? 'script' : 'human',
+        model,
+        provider: meta.model_provider ?? providerForModel(model),
+      },
       agentCli: {
         name: 'codex',
         version: cliVersion,
@@ -276,7 +342,10 @@ export class CodexIngester {
         gitRepoNameHash: meta.cwd
           ? createHash('sha256').update(meta.cwd).digest('hex').slice(0, 16)
           : undefined,
-        gitBranch: null,
+        gitBranch: meta.git?.branch ?? null,
+        projectId: identity?.projectId,
+        projectIdSource: identity?.source,
+        projectLabel: identity?.label,
       },
       startedAt: sessionStartTs,
       endedAt: lastTs,
@@ -310,6 +379,76 @@ function extractMessageText(content: MessagePayload['content']): string | undefi
     if (block && typeof block.text === 'string') parts.push(block.text);
   }
   return parts.length > 0 ? parts.join('\n') : undefined;
+}
+
+function extractOutputText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(extractOutputText).filter(Boolean).join('\n');
+  if (value && typeof value === 'object') {
+    if ('text' in value && typeof value.text === 'string') return value.text;
+    if ('output' in value) return extractOutputText(value.output);
+    if ('content' in value) return extractOutputText(value.content);
+  }
+  return '';
+}
+
+function inspectOutput(value: unknown, text: string): {
+  header: string;
+  exitCode: number | undefined;
+  commandOutput: string;
+  running: boolean;
+  failed: boolean;
+} {
+  const lines = text.split('\n');
+  let headerEnd = 0;
+  while (headerEnd < lines.length && headerEnd < 10
+    && /^(?:Script (?:completed|failed|running)\b|Wall time\b|Chunk ID:|Process exited with code\b|Exit code:)/.test(lines[headerEnd])) {
+    headerEnd++;
+  }
+  const header = lines.slice(0, headerEnd).join('\n').slice(0, 2000);
+  const running = /^Script running\b/m.test(header);
+  const failed = /^Script failed\b/m.test(header);
+  const match = /^(?:Exit code:|Process exited with code)\s*(-?\d+)\b/m.exec(header);
+  let exitCode = match ? Number(match[1]) : undefined;
+  const outputStart = /^Output:\s*$/i.test(lines[headerEnd] ?? '') ? headerEnd + 1 : headerEnd;
+  let commandOutput = lines.slice(outputStart).join('\n');
+
+  const inspectJson = (part: unknown): void => {
+    if (Array.isArray(part)) {
+      for (const item of part) inspectJson(item);
+      return;
+    }
+    if (typeof part === 'string') {
+      try {
+        inspectJson(JSON.parse(part));
+      } catch {
+        // Ordinary output is not JSON metadata.
+      }
+      return;
+    }
+    if (!part || typeof part !== 'object') return;
+    if ('text' in part && typeof part.text === 'string') {
+      inspectJson(part.text);
+      return;
+    }
+    const metadata = 'metadata' in part && part.metadata && typeof part.metadata === 'object'
+      ? part.metadata : undefined;
+    const code = 'exit_code' in part ? part.exit_code
+      : metadata && 'exit_code' in metadata ? metadata.exit_code : undefined;
+    if (typeof code === 'number') {
+      exitCode = code;
+      if ('output' in part) commandOutput = extractOutputText(part.output);
+      else if ('content' in part) commandOutput = extractOutputText(part.content);
+    } else {
+      if ('output' in part) inspectJson(part.output);
+      if ('content' in part) inspectJson(part.content);
+    }
+  };
+  inspectJson(value);
+  if (/^Script completed\b/m.test(header) && /^\s*\{/.test(lines[headerEnd] ?? '')) {
+    inspectJson(lines.slice(headerEnd).join('\n'));
+  }
+  return { header, exitCode, commandOutput, running, failed };
 }
 
 function parseFunctionCallArgs(args: string | undefined): Record<string, unknown> {

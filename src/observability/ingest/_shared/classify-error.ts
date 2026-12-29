@@ -17,14 +17,14 @@ export interface ExtraClassRule {
 }
 
 const BUILTIN_RULES: ReadonlyArray<ExtraClassRule> = [
-  { pattern: /rate.?limit|429|too many requests/, class: 'rate_limit' },
+  { pattern: /rate.?limit|\b429\b|too many requests|usage limit|quota exceeded|limit reached/, class: 'rate_limit' },
   { pattern: /context (length|window).*exceed|too many tokens/, class: 'context_overflow' },
   { pattern: /command not found|not recognized as an internal|is not recognized as|not recognized/, class: 'binary_not_found' },
   { pattern: /permission denied|eacces/, class: 'permission_denied' },
   { pattern: /timed? ?out|etimedout/, class: 'timeout' },
   { pattern: /econnrefused|enotfound|network/, class: 'network' },
-  { pattern: /auth|401|403|unauthorized/, class: 'auth' },
-  { pattern: /schemaerror|missing key|invalid arguments|parse|syntax|unexpected token/, class: 'parse_error' },
+  { pattern: /\bauth(?:entication|orization|enticated)?\b|\b(?:401|403)\b|\bunauthorized\b|\bforbidden\b/, class: 'auth' },
+  { pattern: /schemaerror|missing key|invalid arguments|\bparse\b|\bsyntax(?:error)?\b|\bunexpected token\b/, class: 'parse_error' },
 ];
 
 export function classifyError(text: string, extraClasses: ReadonlyArray<ExtraClassRule> = []): ErrorClass {

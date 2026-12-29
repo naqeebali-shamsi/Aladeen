@@ -1,5 +1,6 @@
 import type { IngestStorage } from './storage.js';
 import type { RunDigest, SessionTrace, SessionEvent, ErrorClass } from './session-trace.js';
+import { formatDuration, truncate } from './format.js';
 
 // Replay primitive (v1, drill-down only).
 //
@@ -140,7 +141,7 @@ function buildReplayMarkdown(
   lines.push('## Aggregates across matching sessions');
   lines.push('');
   if (activeCount > 0) {
-    lines.push(`- **Active duration:** total ${fmtMs(totalActiveMs)}, mean ${fmtMs(totalActiveMs / activeCount)} (n=${activeCount})`);
+    lines.push(`- **Active duration:** total ${formatDuration(totalActiveMs)}, mean ${formatDuration(totalActiveMs / activeCount)} (n=${activeCount})`);
   }
   if (costCount > 0) {
     lines.push(`- **Tokens (sum):** input ${totalInput.toLocaleString()}, output ${totalOutput.toLocaleString()} (n=${costCount} with cost data)`);
@@ -189,7 +190,7 @@ function buildReplayMarkdown(
   for (const { digest, trace } of deep) {
     lines.push(`### \`${digest.sessionId}\``);
     lines.push('');
-    const dur = digest.activeDurationMs != null ? fmtMs(digest.activeDurationMs) + ' active' : '—';
+    const dur = digest.activeDurationMs != null ? formatDuration(digest.activeDurationMs) + ' active' : '—';
     lines.push(`- duration: ${dur}`);
     if (digest.toolFailureCount > 0) lines.push(`- tool failures: ${digest.toolFailureCount}`);
     if (digest.editLoops.length > 0) {
@@ -221,16 +222,3 @@ function buildReplayMarkdown(
   return lines.join('\n');
 }
 
-function fmtMs(ms: number): string {
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m${(s % 60).toString().padStart(2, '0')}s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return `${h}h${m.toString().padStart(2, '0')}m`;
-}
-
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max - 1) + '…';
-}

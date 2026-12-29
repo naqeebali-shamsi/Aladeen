@@ -1,9 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { CLAUDE_CONFIG, CODEX_CONFIG, GEMINI_CONFIG, OPENCODE_CONFIG, HEADLESS_CONFIGS } from './completion.js';
 
-// These tests cover the pure parts of the headless config (buildArgs, parseOutput,
-// parseStreamEvent). Spawn integration is intentionally NOT tested here — that
-// path is exercised end-to-end by smoke-agentic.json runs.
+// These tests cover the pure parts of the headless config (buildArgs, parseOutput).
 
 describe('CLAUDE_CONFIG', () => {
   describe('buildArgs', () => {
@@ -59,24 +57,6 @@ describe('CLAUDE_CONFIG', () => {
     });
   });
 
-  describe('parseStreamEvent', () => {
-    it('returns text_delta for stream_event with text delta', () => {
-      const ev = CLAUDE_CONFIG.parseStreamEvent!(
-        JSON.stringify({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'hi' } } })
-      );
-      expect(ev?.type).toBe('text_delta');
-      expect(ev?.data).toBe('hi');
-    });
-
-    it('returns turn_complete for result events', () => {
-      const ev = CLAUDE_CONFIG.parseStreamEvent!(JSON.stringify({ type: 'result', result: 'done' }));
-      expect(ev?.type).toBe('turn_complete');
-    });
-
-    it('returns null on unparseable lines', () => {
-      expect(CLAUDE_CONFIG.parseStreamEvent!('not json')).toBeNull();
-    });
-  });
 });
 
 describe('CODEX_CONFIG', () => {

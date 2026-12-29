@@ -1,6 +1,7 @@
 import type { IngestStorage } from './storage.js';
 import type { RunDigest, SessionTrace } from './session-trace.js';
 import { classifyUserMessageOrigin } from './ingest/_shared/classify-origin.js';
+import { truncateOneLine as truncate } from './format.js';
 
 // Loop-candidate inference — read-only suggestions for what recurring work in the
 // user's history could become a Claude Code automation:
@@ -286,11 +287,6 @@ function cadenceWord(hours: number): string {
   if (hours <= 36) return 'daily';
   if (hours <= PERIODIC_MAX_HOURS) return 'weekly';
   return 'periodically';
-}
-
-function truncate(s: string, max: number): string {
-  const one = s.replace(/\s+/g, ' ').trim();
-  return one.length <= max ? one : one.slice(0, max - 1) + '…';
 }
 
 // The representative ask for a cluster = the SHORTEST member ask (the cleanest

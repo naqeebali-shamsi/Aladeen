@@ -3,8 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SessionTrace } from '../observability/session-trace.js';
 
-// Project scope is lexical and local to this machine. No realpath/git probing:
-// aliases and worktrees stay separate rather than guessing that they transfer.
+// Lexical fallback for traces without a resolved project identity.
 // Hashing removes the readable path from lesson scope; it is not anonymization.
 export function projectIdForPath(input: string): string | undefined {
   if (typeof input !== 'string' || !input || [...input].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return undefined;
@@ -38,6 +37,7 @@ function normalizeAbsolute(input: string): string | undefined {
 }
 
 export function projectIdForTrace(trace: SessionTrace): string | undefined {
+  if (trace.workspace.projectId) return trace.workspace.projectId;
   // v1 home scrubbing was case-insensitive on POSIX and lacked a directory
   // boundary. Its '~' cannot establish identity reliably; reingest required.
   if (trace.workspace.cwdScrubbed.includes('~')
@@ -52,6 +52,8 @@ export function projectIdForTrace(trace: SessionTrace): string | undefined {
     case 'codex':
     case 'opencode':
     case 'aladeen':
+    case 'omp':
+    case 'gemini-cli':
       return projectIdForPath(trace.workspace.cwdScrubbed);
     default:
       // OpenClaw currently exposes agent-storage identity, not project cwd.

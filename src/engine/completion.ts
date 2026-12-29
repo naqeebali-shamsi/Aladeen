@@ -16,7 +16,6 @@ import { resolveBinary } from './binary-resolver.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export type CompletionStrategy = 'headless' | 'streaming' | 'pty-quiescence';
 
 /** CLI-specific configuration for headless execution. */
 export interface HeadlessConfig {
@@ -26,8 +25,6 @@ export interface HeadlessConfig {
   buildArgs(prompt: string, options: HeadlessOptions): string[];
   /** Parse the process stdout into a structured result */
   parseOutput(stdout: string, exitCode: number): HeadlessResult;
-  /** Parse a single streaming JSON line (for progress monitoring) */
-  parseStreamEvent?(line: string): StreamEvent | null;
 }
 
 export interface HeadlessOptions {
@@ -62,13 +59,6 @@ export interface HeadlessResult {
   raw?: unknown;
 }
 
-export interface StreamEvent {
-  type: 'progress' | 'tool_call' | 'text_delta' | 'turn_complete' | 'error';
-  data: unknown;
-}
-
-/** Callback for streaming progress updates. */
-export type OnStreamEvent = (event: StreamEvent) => void;
 
 // ─── CLI Configurations ──────────────────────────────────────────────────────
 
@@ -125,20 +115,6 @@ export const CLAUDE_CONFIG: HeadlessConfig = {
     }
   },
 
-  parseStreamEvent(line: string): StreamEvent | null {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === 'stream_event' && event.event?.delta?.type === 'text_delta') {
-        return { type: 'text_delta', data: event.event.delta.text };
-      }
-      if (event.type === 'result') {
-        return { type: 'turn_complete', data: event };
-      }
-      return { type: 'progress', data: event };
-    } catch {
-      return null;
-    }
-  },
 };
 
 export const CODEX_CONFIG: HeadlessConfig = {
@@ -206,23 +182,6 @@ export const CODEX_CONFIG: HeadlessConfig = {
     return { success: true, response, usage, exitCode };
   },
 
-  parseStreamEvent(line: string): StreamEvent | null {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === 'turn.completed') {
-        return { type: 'turn_complete', data: event };
-      }
-      if (event.type === 'turn.failed') {
-        return { type: 'error', data: event };
-      }
-      if (event.type?.startsWith('item.')) {
-        return { type: 'progress', data: event };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  },
 };
 
 export const GEMINI_CONFIG: HeadlessConfig = {
@@ -280,23 +239,6 @@ export const GEMINI_CONFIG: HeadlessConfig = {
     }
   },
 
-  parseStreamEvent(line: string): StreamEvent | null {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === 'result') {
-        return { type: 'turn_complete', data: event };
-      }
-      if (event.type === 'tool_use') {
-        return { type: 'tool_call', data: event };
-      }
-      if (event.type === 'error') {
-        return { type: 'error', data: event };
-      }
-      return { type: 'progress', data: event };
-    } catch {
-      return null;
-    }
-  },
 };
 
 /**
@@ -330,7 +272,7 @@ export const OPENCODE_CONFIG: HeadlessConfig = {
       };
     }
     // opencode's default output mixes a progress banner with the model's text.
-    // The requiresFileChanges verifier in AgenticExecutor is the real success
+    // The requiresFileChanges gate in AgenticExecutor is the real success
     // gate; we just preserve the response text so logs/postrun show what the
     // agent said. ANSI escape sequences are common — the consumer can strip if needed.
     return { success: true, response: stdout.trim(), exitCode };
@@ -408,7 +350,6 @@ export class CompletionDetector {
     adapterId: string,
     prompt: string,
     options: HeadlessOptions,
-    onStream?: OnStreamEvent,
   ): Promise<HeadlessResult> {
     const config = HEADLESS_CONFIGS[adapterId];
     if (!config) {
@@ -469,16 +410,6 @@ export class CompletionDetector {
         const text = chunk.toString();
         stdout += text;
 
-        // If streaming, parse and emit events line by line
-        if (onStream && config.parseStreamEvent) {
-          const lines = text.split('\n');
-          for (const line of lines) {
-            if (line.trim()) {
-              const event = config.parseStreamEvent(line);
-              if (event) onStream(event);
-            }
-          }
-        }
       });
 
       proc.stderr!.on('data', (chunk: Buffer) => {
@@ -554,114 +485,3 @@ export class CompletionDetector {
   }
 }
 
-// ─── PTY Quiescence Detector (Fallback) ──────────────────────────────────────
-
-/**
- * Fallback completion detection for CLIs that don't support headless mode.
- * Watches PTY output and triggers completion when output stops for N ms.
- *
- * This is inherently unreliable and should only be used as a last resort.
- * Known failure modes:
- *   - False positive: Agent is "thinking" (no output but still working)
- *   - False negative: Agent produces output rapidly then stops briefly
- *   - Prompt regex breaks when CLI updates its UI
- */
-export interface QuiescenceConfig {
-  /** Milliseconds of silence before declaring completion (default: 10000) */
-  quiescenceMs: number;
-  /** Optional regex patterns that indicate the CLI has returned to its prompt */
-  promptPatterns: RegExp[];
-  /** Maximum wait time before giving up (default: 300000 = 5 min) */
-  maxWaitMs: number;
-}
-
-export const DEFAULT_QUIESCENCE: Record<string, QuiescenceConfig> = {
-  claude: {
-    quiescenceMs: 10_000,
-    promptPatterns: [
-      />\s*$/, // Claude Code shows ">" when ready for input
-      /\$\s*$/, // May show shell-like prompt
-    ],
-    maxWaitMs: 300_000,
-  },
-  codex: {
-    quiescenceMs: 10_000,
-    promptPatterns: [
-      />\s*$/, // Codex interactive prompt
-    ],
-    maxWaitMs: 300_000,
-  },
-  gemini: {
-    quiescenceMs: 10_000,
-    promptPatterns: [
-      />\s*$/,
-      /❯\s*$/, // Gemini uses different prompt chars
-    ],
-    maxWaitMs: 300_000,
-  },
-};
-
-/**
- * Watches a data stream for quiescence (silence) as a completion signal.
- * Returns a promise that resolves when completion is detected.
- *
- * Usage with PTY:
- *   const detector = new QuiescenceDetector(config);
- *   pty.onData((data) => detector.feed(data));
- *   await detector.waitForCompletion();
- */
-export class QuiescenceDetector {
-  private quiescenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private maxTimer: ReturnType<typeof setTimeout> | null = null;
-  private resolvePromise: ((reason: 'quiescence' | 'prompt' | 'timeout') => void) | null = null;
-  private buffer = '';
-
-  constructor(private config: QuiescenceConfig) {}
-
-  /** Feed new PTY output data to the detector. */
-  feed(data: string): void {
-    this.buffer += data;
-
-    // Check for prompt pattern match
-    for (const pattern of this.config.promptPatterns) {
-      if (pattern.test(this.buffer.slice(-200))) {
-        this.complete('prompt');
-        return;
-      }
-    }
-
-    // Reset quiescence timer on new output
-    if (this.quiescenceTimer) clearTimeout(this.quiescenceTimer);
-    this.quiescenceTimer = setTimeout(() => {
-      this.complete('quiescence');
-    }, this.config.quiescenceMs);
-  }
-
-  /** Wait for the detector to signal completion. */
-  waitForCompletion(): Promise<'quiescence' | 'prompt' | 'timeout'> {
-    return new Promise((resolve) => {
-      this.resolvePromise = resolve;
-
-      // Max wait timeout
-      this.maxTimer = setTimeout(() => {
-        this.complete('timeout');
-      }, this.config.maxWaitMs);
-    });
-  }
-
-  /** Clean up all timers. */
-  dispose(): void {
-    if (this.quiescenceTimer) clearTimeout(this.quiescenceTimer);
-    if (this.maxTimer) clearTimeout(this.maxTimer);
-    this.resolvePromise = null;
-  }
-
-  private complete(reason: 'quiescence' | 'prompt' | 'timeout'): void {
-    if (this.quiescenceTimer) clearTimeout(this.quiescenceTimer);
-    if (this.maxTimer) clearTimeout(this.maxTimer);
-    if (this.resolvePromise) {
-      this.resolvePromise(reason);
-      this.resolvePromise = null;
-    }
-  }
-}

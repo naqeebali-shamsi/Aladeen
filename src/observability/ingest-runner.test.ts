@@ -42,7 +42,9 @@ describe('runIngestPipeline', () => {
         error: (m) => errs.push(m),
       });
 
-      expect(summary).toMatchObject({ total: 3, ok: 3, warn: 0, errors: [] });
+      expect(summary).toMatchObject({ total: 3, ok: 3, warn: 0, skipped: 0, errors: [] });
+      expect(await storage.loadStoredFacts('a')).toMatchObject({ sessionId: 'a', initiator: 'unknown' });
+      expect(logs.some((m) => m.includes('Skipped:'))).toBe(false);
       // Three success log lines + header + summary + report-hint
       expect(logs.filter((m) => m.includes('ok  '))).toHaveLength(3);
       expect(logs.find((m) => m.includes('Ingested 3/3 session(s)'))).toBeDefined();
@@ -51,6 +53,30 @@ describe('runIngestPipeline', () => {
       // Confirm storage actually wrote both trace + digest for each.
       const digests = await storage.listDigests();
       expect(digests.map((d) => d.sessionId).sort()).toEqual(['a', 'b', 'c']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('counts empty sessions as skipped without writing artifacts', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'aladeen-pipeline-'));
+    try {
+      const storage = new IngestStorage(tmp);
+      const logs: string[] = [];
+      const summary = await runIngestPipeline({
+        sourceLabel: 'test',
+        sourcePath: '/fake',
+        targets: ['empty', 'full'],
+        ingestOne: async (id) => id === 'empty' ? null : { trace: trace(id), warnings: [] },
+        displayId: (id) => id,
+        storage,
+        log: (message) => logs.push(message),
+      });
+      expect(summary).toMatchObject({ total: 2, ok: 1, skipped: 1, errors: [] });
+      expect(logs.some((message) => message.includes('Skipped: 1.'))).toBe(true);
+      expect(await storage.listSessionIds()).toEqual(['full']);
+      expect(await storage.loadStoredFacts('empty')).toBeNull();
+      expect((await storage.listDigests()).map((digest) => digest.sessionId)).toEqual(['full']);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

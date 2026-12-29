@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { z } from 'zod';
+import { computeFacts } from '../intel/facts.js';
+import { computeDigest } from './digest.js';
+import { applyProjectLinks, ProjectLinkStore } from './project-links.js';
+import { ProjectResolver } from './project-identity.js';
+import { Scrubber, SCRUBBER_VERSIONS } from './scrubber.js';
+import { SessionTraceSchema } from './session-trace.js';
+import { IngestStorage } from './storage.js';
+import { createSources, SOURCE_NAMES, type SourceName } from './sources.js';
+
+export const IMPORT_FORMAT = 1;
+const stateSchema = z.record(z.string(), z.object({ size: z.number(), mtimeMs: z.number(), scrubber: z.string(), format: z.number() }));
+type State = z.infer<typeof stateSchema>;
+export interface SyncSourceSummary { source: SourceName; sourcePath: string; found: number; imported: number; unchanged: number; empty: number; failed: number; notInstalled: boolean; warnings: number; message?: string }
+export interface SyncSummary { sources: SyncSourceSummary[]; relinked: number; adopted: number }
+export interface SyncOptions { repoRoot: string; storage: IngestStorage; sources?: readonly SourceName[]; force?: boolean; includeSubagents?: boolean; log?: (line: string) => void; homeDir?: string; env?: NodeJS.ProcessEnv; paths?: Partial<Record<SourceName, string>>; adopt?: string }
+
+export async function runSync(opts: SyncOptions): Promise<SyncSummary> {
+  const file = path.join(opts.storage.dataDir, 'ingested', 'sync-state.json');
+  let state: State = {};
+  let identity: Record<string, { cwd: string; source: 'cwd' | 'git-history' }> = {};
+  try {
+    const raw: unknown = JSON.parse(await readFile(file, 'utf8'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const entries = Object.entries(raw);
+      state = stateSchema.parse(Object.fromEntries(entries.filter(([key]) => key !== '$identity')));
+      const parsed = z.record(z.string(), z.object({ cwd: z.string(), source: z.enum(['cwd', 'git-history']) })).safeParse(Object.fromEntries(entries).$identity);
+      if (parsed.success) identity = parsed.data;
+    }
+  } catch { /* Missing or invalid state starts a fresh sync. */ }
+  const save = async () => {
+    await opts.storage.ensureDirs();
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try { await writeFile(temp, JSON.stringify({ ...state, $identity: identity }), { encoding: 'utf8', flag: 'wx' }); await rename(temp, file); }
+    finally { await unlink(temp).catch(e => { if (!(e instanceof Error && 'code' in e && e.code === 'ENOENT')) throw e; }); }
+  };
+  const registry = createSources(opts.repoRoot, { homeDir: opts.homeDir, env: opts.env });
+  const summaries: SyncSourceSummary[] = [];
+  let processed = 0;
+  for (const source of opts.sources ?? SOURCE_NAMES.filter(name => name !== 'chatgpt')) {
+    const definition = registry[source];
+    const sourcePath = opts.paths?.[source] ?? definition.defaultPath ?? '';
+    const summary: SyncSourceSummary = { source, sourcePath, found: 0, imported: 0, unchanged: 0, empty: 0, failed: 0, notInstalled: false, warnings: 0 };
+    summaries.push(summary);
+    if (!sourcePath) { summary.failed++; summary.message = 'A path is required'; continue; }
+    try {
+      await stat(sourcePath);
+      const targets = await definition.list(sourcePath, { includeSubagents: opts.includeSubagents, allProjects: source === 'claude-code' });
+      summary.found = targets.length;
+      for (const target of targets) {
+        const key = target.key;
+        try {
+          const info = target.filePath ? await stat(target.filePath) : undefined;
+          const fingerprint = info && { size: info.size, mtimeMs: info.mtimeMs, scrubber: SCRUBBER_VERSIONS.secret, format: IMPORT_FORMAT };
+          const previous = state[key];
+          if (!opts.force && fingerprint && previous && previous.size === fingerprint.size && previous.mtimeMs === fingerprint.mtimeMs && previous.scrubber === fingerprint.scrubber && previous.format === fingerprint.format) { summary.unchanged++; continue; }
+          const result = await target.ingest();
+          if (result) {
+            await opts.storage.writeTrace(result.trace);
+            await opts.storage.writeDigest(computeDigest(result.trace));
+            await opts.storage.writeFacts(computeFacts(result.trace));
+            const workspace = result.trace.workspace;
+            if (workspace.projectIdSource === 'cwd' || workspace.projectIdSource === 'git-history') identity[result.trace.sessionId] = { cwd: workspace.cwdScrubbed, source: workspace.projectIdSource };
+            else delete identity[result.trace.sessionId];
+            summary.imported++;
+            summary.warnings += result.warnings.length;
+          } else summary.empty++;
+          if (fingerprint && (!result || result.trace.outcome !== 'running')) state[key] = fingerprint;
+          else delete state[key];
+        } catch (error) { delete state[key]; summary.failed++; opts.log?.(`${source}: ${target.key}: ${error instanceof Error ? error.message : String(error)}`); }
+        processed++;
+        if (processed % 25 === 0) await save();
+      }
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') summary.notInstalled = true;
+      else { summary.failed++; summary.message = error instanceof Error ? error.message : String(error); opts.log?.(`${source}: ${summary.message}`); }
+    }
+  }
+  let adopted = 0;
+  if (opts.adopt) {
+    const old = new IngestStorage(opts.adopt);
+    const existing = new Set(await opts.storage.listSessionIds());
+    const scrubber = new Scrubber({ homeDir: opts.homeDir });
+    for (const id of await old.listSessionIds()) {
+      if (existing.has(id) || await opts.storage.loadTrace(id)) continue;
+      const trace = await old.loadTrace(id);
+      if (!trace) continue;
+      const clean = SessionTraceSchema.parse({
+        ...trace,
+        events: scrubber.scrubArgs({ events: trace.events }).events,
+        ingesterExtras: trace.ingesterExtras && scrubber.scrubArgs(trace.ingesterExtras),
+        scrubbing: scrubber.manifest(),
+      });
+      await opts.storage.writeTrace(clean);
+      await opts.storage.writeDigest(computeDigest(clean));
+      await opts.storage.writeFacts(computeFacts(clean));
+      if (clean.workspace.projectIdSource === 'cwd' || clean.workspace.projectIdSource === 'git-history') identity[id] = { cwd: clean.workspace.cwdScrubbed, source: clean.workspace.projectIdSource };
+      existing.add(id);
+      adopted++;
+    }
+  }
+  let relinked = 0;
+  const resolver = new ProjectResolver({ homeDir: opts.homeDir });
+  for (const [id, entry] of Object.entries(identity)) {
+    const facts = await opts.storage.loadStoredFacts(id);
+    if (!facts) continue;
+    const home = opts.homeDir ?? os.homedir();
+    const cwd = entry.cwd === '~' ? home : /^~[\\/]/.test(entry.cwd) ? path.resolve(home, entry.cwd.slice(2)) : entry.cwd;
+    const resolved = resolver.resolve(cwd);
+    if (!resolved || resolved.projectId === facts.projectId) continue;
+    const trace = await opts.storage.loadTrace(id);
+    if (!trace || (trace.workspace.projectIdSource !== 'cwd' && trace.workspace.projectIdSource !== 'git-history')) continue;
+    trace.workspace.projectId = resolved.projectId;
+    trace.workspace.projectIdSource = resolved.source;
+    trace.workspace.projectLabel = resolved.label;
+    await opts.storage.writeTrace(trace);
+    await opts.storage.writeDigest(computeDigest(trace));
+    await opts.storage.writeFacts(computeFacts(trace));
+    if (resolved.source === 'cwd' || resolved.source === 'git-history') identity[id] = { cwd: entry.cwd, source: resolved.source };
+    else delete identity[id];
+    relinked++;
+  }
+  await applyProjectLinks(opts.storage, new ProjectLinkStore(opts.repoRoot, opts.storage.dataDir));
+  await save();
+  return { sources: summaries, relinked, adopted };
+}

@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ProjectResolver } from '../project-identity.js';
+import { readJsonlFile } from './_shared/jsonl.js';
 import { ClaudeCodeIngester } from './claude-code.js';
 import { Scrubber } from '../scrubber.js';
 import { projectIdForPath, projectIdForTrace } from '../../learning/scope.js';
@@ -7,7 +12,165 @@ function jsonl(lines: object[]): string {
   return lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
 }
 
+function fixtureIngester(): ClaudeCodeIngester {
+  return new ClaudeCodeIngester(new Scrubber({ homeDir: '/fixture-home' }), new ProjectResolver({ homeDir: '/fixture-home' }));
+}
+
 describe('ClaudeCodeIngester.ingestText', () => {
+  it.each([
+    [undefined, 'claude-code', 'unknown'],
+    ['claude-desktop', 'claude-desktop', 'human'],
+    ['cli', 'claude-code-cli', 'human'],
+    ['claude-vscode', 'claude-code-vscode', 'human'],
+    ['sdk-ts', 'claude-agent-sdk', 'script'],
+    ['sdk-cli', 'claude-agent-sdk', 'script'],
+    ['sdk-py', 'claude-agent-sdk', 'script'],
+    ['other', 'claude-other', 'unknown'],
+    ['sdk-custom', 'claude-sdk-custom', 'script'],
+  ])('labels entrypoint %s', (entrypoint, app, initiator) => {
+    const result = fixtureIngester().ingestText(jsonl([
+      { type: 'user', entrypoint, message: { content: 'hello' } },
+    ]), { sessionId: 'labels', filePath: '/tmp/labels.jsonl' });
+    expect(result.trace.client).toMatchObject({ app, initiator, provider: 'anthropic' });
+  });
+
+  it('prioritizes subagent provenance and honors user message metadata', () => {
+    const records = [
+      { type: 'user', entrypoint: 'cli', promptSource: 'sdk', message: { content: 'from sdk' } },
+      { type: 'user', isMeta: true, message: { content: [{ type: 'text', text: 'meta' }] } },
+      { type: 'user', isSidechain: true, message: { content: 'sidechain' } },
+      { type: 'user', promptSource: 'typed', message: { content: 'typed' } },
+      { type: 'user', promptSource: 'suggestion_accepted', message: { content: 'accepted' } },
+    ];
+    const ingester = fixtureIngester();
+    const source = { sessionId: 'labels', filePath: '/tmp/labels.jsonl' };
+    const top = ingester.ingestText(jsonl(records), source);
+    expect(top.trace.events.filter((event) => event.kind === 'user_message').map((event) => event.origin))
+      .toEqual(['human', 'injected', 'injected', 'human', 'human']);
+    expect(ingester.ingestText(jsonl(records), { ...source, parentSessionId: 'parent' }).trace.client?.initiator).toBe('subagent');
+    expect(ingester.ingestText(jsonl(records.map((record) => ({ ...record, isSidechain: true }))), source).trace.client?.initiator).toBe('subagent');
+    const script = ingester.ingestText(jsonl([
+      { type: 'user', entrypoint: 'sdk-ts', promptSource: 'sdk', message: { content: 'script prompt' } },
+    ]), source);
+    expect(script.trace.client?.initiator).toBe('script');
+    expect(script.trace.events.find((event) => event.kind === 'user_message')).toMatchObject({ origin: 'human' });
+  });
+
+  it('keeps desktop SDK prompts as human', () => {
+    const trace = fixtureIngester().ingestText(jsonl([
+      { type: 'user', entrypoint: 'claude-desktop', promptSource: 'sdk', message: { content: 'Please fix this' } },
+    ]), { sessionId: 'desktop', filePath: 'desktop.jsonl' }).trace;
+    expect(trace.client?.initiator).toBe('human');
+    expect(trace.events.find((event) => event.kind === 'user_message')).toMatchObject({ origin: 'human' });
+  });
+
+  it.each([
+    { texts: ['<scheduled-task name="check">run</scheduled-task>'], expected: 'script' },
+    { texts: ['<scheduled-task name="check">run</scheduled-task>', '<system-reminder>hook</system-reminder>'], expected: 'script' },
+    { texts: ['<scheduled-task name="check">run</scheduled-task>', 'Please check this too'], expected: 'human' },
+    { texts: [], expected: 'script' },
+  ])('classifies interactive sessions from human messages', ({ texts, expected }) => {
+    const records = [
+      { type: 'system', entrypoint: 'cli' },
+      ...texts.map((text) => ({ type: 'user', message: { content: text } })),
+    ];
+    const trace = fixtureIngester().ingestText(jsonl(records), { sessionId: 'schedule', filePath: 'schedule.jsonl' }).trace;
+    expect(trace.client?.initiator).toBe(expected);
+  });
+
+  it.each([
+    '[Request interrupted by user]',
+    '[Request interrupted by user for tool use]',
+  ])('emits user interrupts for %s', (text) => {
+    const trace = fixtureIngester().ingestText(jsonl([
+      { type: 'user', entrypoint: 'cli', message: { content: [{ type: 'text', text }] } },
+    ]), { sessionId: 'interrupt', filePath: 'interrupt.jsonl' }).trace;
+    expect(trace.events.find((event) => event.kind === 'user_message')).toMatchObject({ origin: 'injected' });
+    expect(trace.events.find((event) => event.kind === 'interrupt')).toMatchObject({ initiator: 'user' });
+    expect(trace.outcome).toBe('interrupted');
+  });
+
+  it('uses the dominant assistant model and last meaningful branch', () => {
+    const result = fixtureIngester().ingestText(jsonl([
+      { type: 'assistant', gitBranch: 'main', message: { model: 'gpt-a' } },
+      { type: 'assistant', gitBranch: 'topic', message: { model: 'claude-b' } },
+      { type: 'assistant', gitBranch: 'HEAD', message: { model: 'claude-b' } },
+      { type: 'assistant', gitBranch: '', message: { model: 'gpt-a' } },
+      { type: 'assistant', message: { model: '<synthetic>' } },
+    ]), { sessionId: 'models', filePath: '/tmp/models.jsonl' });
+    expect(result.trace.client).toMatchObject({ model: 'gpt-a', provider: 'openai' });
+    expect(result.trace.workspace.gitBranch).toBe('topic');
+  });
+
+  it('resolves cwd changes within one repo and rejects different repos', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'aladeen-identity-'));
+    try {
+      const one = path.join(root, 'one');
+      const nested = path.join(one, 'nested');
+      const two = path.join(root, 'two');
+      await Promise.all([mkdir(path.join(one, '.git'), { recursive: true }), mkdir(nested, { recursive: true }), mkdir(path.join(two, '.git'), { recursive: true })]);
+      await Promise.all([
+        writeFile(path.join(one, '.git', 'config'), '[remote "origin"]\n url = https://example.test/team/one.git\n'),
+        writeFile(path.join(two, '.git', 'config'), '[remote "origin"]\n url = https://example.test/team/two.git\n'),
+      ]);
+      const ingester = new ClaudeCodeIngester(new Scrubber({ homeDir: root }), new ProjectResolver({ homeDir: root }));
+      const source = { sessionId: 'scope', filePath: path.join(root, 'scope.jsonl') };
+      const record = (cwd: string) => ({ type: 'user', cwd, message: { content: 'go' } });
+      const same = ingester.ingestText(jsonl([record(one), record(nested)]), source);
+      expect(same.trace.workspace).toMatchObject({
+        cwdScrubbed: `~${path.sep}one`, projectIdSource: 'git-remote', projectLabel: 'one',
+      });
+      expect(same.trace.workspace.projectId).toMatch(/^project:[a-f0-9]{64}$/);
+      expect(same.trace.ingesterExtras?.workspaceCwdSource).toBe('transcript');
+      const different = ingester.ingestText(jsonl([record(one), record(two)]), source);
+      expect(different.trace.workspace.projectId).toBeUndefined();
+      expect(different.trace.ingesterExtras?.workspaceCwdSource).toBeUndefined();
+      expect(different.warnings).toContain('Conflicting or invalid transcript cwd metadata; project identity is unknown.');
+
+      const files = (firstCount: number) => Array.from({ length: 5 }, (_, i) => [
+        { type: 'assistant', message: { content: [{ type: 'tool_use', id: `call-${i}`, name: 'Edit',
+          input: { file_path: path.join(i < firstCount ? one : two, `file-${i}.ts`) } }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `call-${i}`, content: 'ok' }] } },
+      ]).flat();
+      const fallback = ingester.ingestText(jsonl([record(one), record(two), ...files(4)]), source);
+      expect(fallback.trace.workspace).toMatchObject({
+        projectId: same.trace.workspace.projectId, projectIdSource: 'git-remote', projectLabel: 'one',
+      });
+      expect(fallback.warnings).not.toContain('Conflicting or invalid transcript cwd metadata; project identity is unknown.');
+      const inconclusive = ingester.ingestText(jsonl([record(one), record(two), ...files(3)]), source);
+      expect(inconclusive.trace.workspace.projectId).toBeUndefined();
+      expect(inconclusive.warnings).toContain('Conflicting or invalid transcript cwd metadata; project identity is unknown.');
+
+      for (const cwd of [root, path.parse(root).root]) {
+        const fromFiles = ingester.ingestText(jsonl([record(cwd), ...files(4)]), source);
+        expect(fromFiles.trace.workspace).toMatchObject({
+          projectId: same.trace.workspace.projectId, projectIdSource: 'git-remote', projectLabel: 'one',
+        });
+        expect(fromFiles.warnings).toEqual([]);
+        const withProject = ingester.ingestText(jsonl([record(cwd), record(one)]), source);
+        expect(withProject.trace.workspace.projectId).toBe(same.trace.workspace.projectId);
+        expect(withProject.warnings).toEqual([]);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('streams files and preserves source line numbers after an oversized line', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'aladeen-jsonl-'));
+    try {
+      const filePath = path.join(root, 'session.jsonl');
+      await writeFile(filePath, '{"type":"user","message":{"content":"one"}}\n' + 'x'.repeat(4_000_001) + '\n' + '{"type":"user","message":{"content":"two"}}\n');
+      const lines = await readJsonlFile(filePath);
+      expect(lines.map((line) => line.lineNumber)).toEqual([1, 3]);
+      expect((await readJsonlFile(filePath, { maxLineChars: 10 })).length).toBe(0);
+      const result = await fixtureIngester().ingestFile({ sessionId: 'stream', filePath });
+      expect(result.trace.events.filter((event) => event.kind === 'user_message').map((event) => event.source.line)).toEqual([1, 3]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('uses consistent actual top-level cwd metadata, including Windows variants', () => {
     const ingester = new ClaudeCodeIngester(new Scrubber({ homeDir: '/home/test' }));
     const result = ingester.ingestText(jsonl([
@@ -24,7 +187,7 @@ describe('ClaudeCodeIngester.ingestText', () => {
       { type: 'user', cwd: '/home/test/repo', message: { role: 'user', content: 'go' } },
     ]), { sessionId: 'subagent', parentSessionId: 'parent', filePath: '/tmp/projects/-home-test-repo/parent/subagents/worker.jsonl' });
     expect(result.trace.workspace.cwdScrubbed).toBe('~/repo');
-    expect(projectIdForTrace(result.trace)).toBe(projectIdForPath('~/repo'));
+    expect(projectIdForTrace(result.trace)).toBe(projectIdForPath('/home/test/repo'));
   });
 
   it('leaves encoded-only metadata unknown and ignores cwd embedded in prompt content', () => {

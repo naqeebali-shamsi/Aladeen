@@ -1,6 +1,7 @@
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { projectIdForPath } from './scope.js';
+import { ProjectResolver } from '../observability/project-identity.js';
 import type { ReviewContext } from './review.js';
 import { createHash } from 'node:crypto';
 import type { Lesson } from './lesson.js';
@@ -101,7 +102,7 @@ export async function applyLearnedBlock(
   if (projectIdForPath(targetRoot) !== projectIdForPath(path.dirname(path.resolve(filePath)))) {
     throw new Error('Refusing learned guidance through a directory alias; use its physical project path');
   }
-  const selected = selectLessonsForActuation(lessons, budget, now, { ...context, projectId: projectIdForPath(targetRoot) });
+  const selected = selectLessonsForActuation(lessons, budget, now, { ...context, projectId: new ProjectResolver().resolve(targetRoot)?.projectId });
   let content = '';
   try {
     content = await readFile(filePath, 'utf-8');

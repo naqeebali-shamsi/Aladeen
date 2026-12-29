@@ -1,6 +1,6 @@
-
-import { IProviderAdapter, PreflightResult, SessionOptions, SessionEvent, AdapterCapabilities } from './types.js';
-import { IPty } from 'node-pty';
+import type { IProviderAdapter, PreflightResult, SessionOptions, SessionEvent, AdapterCapabilities } from './types.js';
+import type { IPty } from 'node-pty';
+import { PtyRuntime } from '../runtime/pty.js';
 
 export abstract class BaseProviderAdapter implements IProviderAdapter {
   abstract id: string;
@@ -9,31 +9,37 @@ export abstract class BaseProviderAdapter implements IProviderAdapter {
   protected eventEmitter: ((event: SessionEvent) => void) | null = null;
 
   abstract preflight(): Promise<PreflightResult>;
-  
-  async startSession(_options: SessionOptions): Promise<{
+  abstract startSession(options: SessionOptions): Promise<{
     pty: IPty;
     emitter: (event: SessionEvent) => void;
-  }> {
-    this.eventEmitter = (_event: SessionEvent) => {
-      // Logic for session-wide event management (if any)
-    };
+  }>;
 
-    // Concrete adapters must override this to provide the correct binary and args.
-    throw new Error(`startSession not implemented for provider: ${this.id}`);
+  protected async startPtySession(
+    command: string,
+    args: string[],
+    options: SessionOptions,
+  ): Promise<{ pty: IPty; emitter: (event: SessionEvent) => void }> {
+    this.eventEmitter = () => {};
+    const ptyProcess = PtyRuntime.spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+    });
+    const transformer = PtyRuntime.createEventTransformer(this.eventEmitter);
+    ptyProcess.onData((data: string) => transformer.onData(data));
+    ptyProcess.onExit(({ exitCode }: { exitCode: number }) => transformer.onExit(exitCode));
+    this.pty = ptyProcess.pty;
+    return { pty: this.pty, emitter: this.eventEmitter };
   }
 
   async sendInput(text: string): Promise<void> {
     if (!this.pty) {
-       throw new Error(`Session not started for provider: ${this.id}`);
+      throw new Error(`Session not started for provider: ${this.id}`);
     }
     this.pty.write(text + '\r');
   }
 
   async interrupt(): Promise<void> {
-    if (!this.pty) {
-        return;
-    }
-    // Standard kill -SIGINT equivalent in PTY \x03 is Ctrl-C
+    if (!this.pty) return;
     this.pty.write('\x03');
   }
 
@@ -53,8 +59,6 @@ export abstract class BaseProviderAdapter implements IProviderAdapter {
   abstract capabilities(): AdapterCapabilities;
 
   protected emit(event: SessionEvent) {
-      if (this.eventEmitter) {
-          this.eventEmitter(event);
-      }
+    this.eventEmitter?.(event);
   }
 }

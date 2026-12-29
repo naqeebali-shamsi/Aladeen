@@ -374,10 +374,10 @@ export class BlueprintRunner implements IBlueprintRunner {
    * outcome MUST have an explicit `on: 'retry'` edge to advance — otherwise
    * the same node re-executes (handled by handleRetry's fall-through).
    * Without this exclusion, a retry silently walks the success path,
-   * defeating verifiers like AgenticNode.requiresFileChanges (the
-   * verifier downgrades success → retry to mean "no file changes — try
-   * again", but if retry follows the default edge, the run advances
-   * regardless and the gate is bypassed). Surfaced by the second
+   * defeating AgenticNode.requiresFileChanges (the file-change gate
+   * downgrades success → retry to mean "no file changes — try again",
+   * but if retry follows the default edge, the run advances regardless
+   * and the gate is bypassed). Surfaced by the second
    * Audex/opencode dogfood.
    */
   private resolveNext(

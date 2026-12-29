@@ -1,7 +1,8 @@
 import { computeDigest } from '../observability/digest.js';
+import { computeFacts } from '../intel/facts.js';
 import { projectIdForTrace } from './scope.js';
 import type { IngestStorage } from '../observability/storage.js';
-import type { DecayParams } from './decay.js';
+import { relevanceScore, type DecayParams } from './decay.js';
 import type { Lesson } from './lesson.js';
 import { runDetectors, type LessonCandidate } from './detectors.js';
 import { consolidate } from './consolidate.js';
@@ -44,6 +45,9 @@ export interface LearnOptions {
   now?: Date;
   params?: DecayParams;
   measureParams?: MeasureParams;
+  // The store holds every project's sessions, but lessons are written inside a
+  // repository. Limit them to its own project so other names never land there.
+  projectId?: string;
 }
 
 export async function runLearn(
@@ -60,11 +64,23 @@ export async function runLearn(
   // candidateKeys here match exactly what lessons dedup on.
   const observations: SessionObservation[] = [];
   let tracesMissing = 0;
+  let otherProjects = 0;
 
   for (const digest of digests) {
+    if (opts.projectId) {
+      const stored = await storage.loadStoredFacts(digest.sessionId);
+      if (stored && stored.projectId !== opts.projectId) {
+        otherProjects += 1;
+        continue;
+      }
+    }
     const trace = await storage.loadTrace(digest.sessionId);
     if (!trace || trace.sessionId !== digest.sessionId) {
       tracesMissing += 1;
+      continue;
+    }
+    if (opts.projectId && projectIdForTrace(trace) !== opts.projectId) {
+      otherProjects += 1;
       continue;
     }
     const sessionCandidates = runDetectors({ trace, digest: computeDigest(trace) });
@@ -76,6 +92,7 @@ export async function runLearn(
       startedAtMs: parseTimestamp(trace.startedAt),
       timestampMs: parseTimestamp(trace.endedAt ?? trace.startedAt),
       candidateKeys: new Set(sessionCandidates.map((c) => c.candidateKey)),
+      facts: computeFacts(trace),
     });
   }
 
@@ -91,7 +108,7 @@ export async function runLearn(
   const active = measured.lessons.filter((l) => l.status !== 'retired');
   return {
     summary: {
-      sessionsScanned: digests.length,
+      sessionsScanned: digests.length - otherProjects,
       tracesMissing,
       candidates: candidates.length,
       created: result.created,
@@ -131,7 +148,7 @@ export function formatLearnSummary(s: LearnSummary): string {
     // `measured` includes already-verified lessons re-measured this run, so the
     // label must not claim they are all merely "actuated".
     lines.push(`Measured ${s.measured} actuated/verified lesson(s) for recurrence`
-      + (s.verified > 0 ? `, ${s.verified} newly verified (post-actuation recurrence dropped)` : ' (accruing post-actuation sessions)'));
+      + (s.verified > 0 ? `, ${s.verified} newly verified (a comparable recurrence drop was supported)` : ' (not enough evidence yet or no supported drop)'));
   }
   lines.push('', 'Next: `aladeen lessons` to review, `aladeen learn --apply` to write top lessons into AGENTS.md.');
   return lines.join('\n');
@@ -141,9 +158,13 @@ export interface FormatLessonsOptions {
   includeRetired?: boolean;
 }
 
-export function rankLessons(lessons: Lesson[]): Lesson[] {
+export function rankLessons(lessons: Lesson[], now = new Date()): Lesson[] {
+  const score = (lesson: Lesson): number => relevanceScore({
+    sessionCount: lesson.recurrence.sessionCount,
+    lastSeenMs: parseTimestamp(lesson.recurrence.lastSeenAt),
+  }, now);
   return [...lessons].sort((a, b) =>
-    b.decay.retention - a.decay.retention
+    score(b) - score(a)
     || b.recurrence.sessionCount - a.recurrence.sessionCount
     || a.id.localeCompare(b.id));
 }
@@ -170,8 +191,12 @@ function formatLessonLine(l: Lesson): string {
   const lastSeen = l.recurrence.lastSeenAt ? ` · last seen ${l.recurrence.lastSeenAt.slice(0, 10)}` : '';
   const meta = `id ${l.id} · ${l.recurrence.sessionCount} session(s), ${l.recurrence.eventCount} event(s)`
     + `${lastSeen} · ${l.decay.layer}-term · evidence ${l.evidence.length} ref(s)`;
+  const relevance = relevanceScore({
+    sessionCount: l.recurrence.sessionCount,
+    lastSeenMs: parseTimestamp(l.recurrence.lastSeenAt),
+  }, new Date());
   const lines = [
-    `  ${retentionBar(l.decay.retention)} ${l.decay.retention.toFixed(2)}  ${l.status.toUpperCase()}  [${l.category}]  ${scope}`,
+    `  relevance ${retentionBar(relevance / (1 + relevance))} ${relevance.toFixed(2)} · retention ${l.decay.retention.toFixed(2)}  ${l.status.toUpperCase()}  [${l.category}]  ${scope}`,
     `      ${l.statement}`,
     `      ${meta}`,
     `      project ${l.scope.projectId ?? 'unknown (held from automatic guidance)'}`,

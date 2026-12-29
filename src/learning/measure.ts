@@ -1,6 +1,8 @@
+import type { SessionFacts } from '../intel/types.js';
+import { detectDrift } from '../intel/drift.js';
+import { fisherExact, holm, sessionsNeeded } from '../intel/stats.js';
+import { KNOWN_AGENT_CLIS } from '../observability/agent-clis.js';
 import type { Lesson, Measurement, MeasurementVerdict } from './lesson.js';
-
-const KNOWN_PROVIDERS = new Set(['claude-code', 'opencode', 'codex', 'openclaw', 'aladeen']);
 
 // Recurrence measurement — the step that turns an actuated lesson into a
 // VERIFIED one (or surfaces that it isn't working). Pure: no I/O, clock
@@ -21,9 +23,9 @@ const KNOWN_PROVIDERS = new Set(['claude-code', 'opencode', 'codex', 'openclaw',
 //   2. Never claim causation. The shape was actuated because it was common, so
 //      regression to the mean alone predicts some drop; session mix also drifts
 //      for reasons unrelated to the guardrail.
-//   3. Only `improved` with a real post-window sample flips actuated->verified.
-//      Verified status is withdrawn when the current scoped measurement no
-//      longer supports improvement. Lessons are never retired here.
+//   3. Improvement requires a material, statistically supported drop without
+//      detected session-mix drift. Batch comparisons use Holm adjustment.
+//      Verified status is withdrawn when evidence no longer supports it.
 
 export interface MeasureParams {
   // Below this many post-actuation sessions, refuse to judge.
@@ -59,6 +61,7 @@ export interface SessionObservation {
   // When available, detect sessions that began before actuation and ended
   // afterward. They were not exposed to the rule for the entire session.
   startedAtMs?: number | null;
+  facts?: SessionFacts;
 }
 
 // Measure one lesson. Returns null when the lesson has not been actuated
@@ -80,6 +83,9 @@ export function measureLesson(
   let excludedNoTimestamp = 0;
   let excludedScope = 0;
   let duplicateObservations = 0;
+  const preFacts: SessionFacts[] = [];
+  const postFacts: SessionFacts[] = [];
+  let allHaveFacts = true;
 
   // Identical copies count once. A conflicting duplicate makes the entire
   // session unusable, so input ordering cannot decide which version wins.
@@ -101,7 +107,7 @@ export function measureLesson(
     duplicateObservations += conflict ? count : count - 1;
     if (conflict) continue;
     if (!obs.sessionId.trim() || !knownProject || obs.projectId !== lesson.scope.projectId
-      || !obs.agentCli || !KNOWN_PROVIDERS.has(obs.agentCli) || !lesson.scope.agentClis.includes(obs.agentCli)) {
+      || !obs.agentCli || !KNOWN_AGENT_CLIS.has(obs.agentCli) || !lesson.scope.agentClis.includes(obs.agentCli)) {
       excludedScope += 1;
       continue;
     }
@@ -118,10 +124,13 @@ export function measureLesson(
       continue;
     }
     const exhibits = obs.candidateKeys.has(lesson.candidateKey);
+    if (!obs.facts) allHaveFacts = false;
     if (timestamp < appliedMs) {
+      if (obs.facts) preFacts.push(obs.facts);
       preSessions += 1;
       if (exhibits) preExhibiting += 1;
     } else {
+      if (obs.facts) postFacts.push(obs.facts);
       postSessions += 1;
       if (exhibits) postExhibiting += 1;
     }
@@ -131,9 +140,21 @@ export function measureLesson(
   const postRate = postSessions > 0 ? postExhibiting / postSessions : 0;
   const relativeReduction = preRate > 0 ? (preRate - postRate) / preRate : undefined;
 
-  const verdict = classify(preSessions, preRate, postRate, postSessions, relativeReduction, params);
+  const pValue = preSessions && postSessions
+    ? fisherExact(preExhibiting, preSessions, postExhibiting, postSessions)
+    : null;
+  const target = preRate > 0 ? sessionsNeeded(preRate, preRate / 2) : null;
+  const needed = target === null ? null : Math.max(0, target - preSessions) + Math.max(0, target - postSessions);
+  const family = (facts: SessionFacts[]) => facts.map((fact) => ({
+    ...fact,
+    model: fact.model?.replace(/[-_.]20\d{2}(?:[-_.]?\d{2}){2}(?=$|[-_.])/g, '').replace(/(\d+)[.-]\d+(?=$|[-_.])/g, '$1'),
+  }));
+  const driftedDimensions = allHaveFacts
+    ? detectDrift(family(preFacts), family(postFacts), { dimensions: ['app', 'provider', 'model', 'taskType'] })
+      .findings.filter((finding) => finding.drifted).map((finding) => finding.dimension)
+    : [];
 
-  return {
+  const measurement: Measurement = {
     computedAt: now.toISOString(),
     appliedAt: lesson.actuation.appliedAt,
     preSessions,
@@ -146,40 +167,39 @@ export function measureLesson(
     excludedNoTimestamp,
     excludedScope,
     duplicateObservations,
-    verdict,
+    pValue,
+    sessionsNeeded: needed,
+    driftedDimensions,
+    verdict: 'insufficient-data',
   };
+  measurement.verdict = classify(measurement, params);
+  return measurement;
 }
 
 function sameObservation(a: SessionObservation, b: SessionObservation): boolean {
   return a.projectId === b.projectId && a.agentCli === b.agentCli
     && Object.is(a.timestampMs, b.timestampMs)
     && Object.is(a.startedAtMs ?? null, b.startedAtMs ?? null)
+    && (a.facts === undefined) === (b.facts === undefined)
+    && (!a.facts || !b.facts || (
+      a.facts.app === b.facts.app && a.facts.provider === b.facts.provider
+      && a.facts.model === b.facts.model && a.facts.taskType === b.facts.taskType
+    ))
     && a.candidateKeys.size === b.candidateKeys.size
     && [...a.candidateKeys].every((key) => b.candidateKeys.has(key));
 }
 
-function classify(
-  preSessions: number,
-  preRate: number,
-  postRate: number,
-  postSessions: number,
-  relativeReduction: number | undefined,
-  params: MeasureParams,
-): MeasurementVerdict {
-  if (postSessions < params.minPostSessions) return 'insufficient-data';
-  // preRate === 0 → no relative baseline to divide by. Two very different
-  // situations land here and MUST NOT be collapsed into 'unchanged':
-  //   - preSessions === 0: no pre-actuation window at all → can't compare.
-  //   - preSessions > 0 but the shape never occurred before actuation: a real
-  //     baseline of zero. Any post-actuation occurrence is the shape APPEARING
-  //     after the guardrail — a regression, not stasis (honesty invariant).
-  if (relativeReduction === undefined) {
-    if (preSessions === 0) return 'insufficient-data';
-    return postRate > 0 ? 'regressed' : 'unchanged';
+function classify(m: Measurement, params: MeasureParams): MeasurementVerdict {
+  if (m.postSessions < params.minPostSessions || m.preSessions === 0) return 'insufficient-data';
+  const significant = m.pValue != null && m.pValue < 0.05;
+  if (m.postRate > m.preRate * (1 + params.regressMargin) && significant) return 'regressed';
+  if (m.driftedDimensions?.length) return 'not-comparable';
+  if (m.preRate === 0) {
+    if (m.postRate === 0) return 'unchanged';
+    return 'insufficient-data';
   }
-  if (relativeReduction >= params.improveThreshold) return 'improved';
-  if (postRate > preRate * (1 + params.regressMargin)) return 'regressed';
-  return 'unchanged';
+  if (m.relativeReduction !== undefined && m.relativeReduction >= params.improveThreshold && significant) return 'improved';
+  return m.sessionsNeeded != null && m.sessionsNeeded > 0 ? 'insufficient-data' : 'unchanged';
 }
 
 export interface MeasureResult {
@@ -201,9 +221,16 @@ export function measureLessons(
   let measured = 0;
   let verified = 0;
 
-  const out = lessons.map((lesson) => {
-    if (!lesson.actuation) return lesson;
-    const measurement = measureLesson(lesson, observations, now, params);
+  const measurements = lessons.map((lesson) => measureLesson(lesson, observations, now, params));
+  const testable = measurements.filter((m): m is Measurement => m !== null && m.pValue != null);
+  const adjusted = holm(testable.map((m) => m.pValue!));
+  for (let i = 0; i < testable.length; i += 1) {
+    testable[i].pValue = adjusted[i];
+    testable[i].verdict = classify(testable[i], params);
+  }
+
+  const out = lessons.map((lesson, index) => {
+    const measurement = measurements[index];
     if (!measurement) return lesson;
 
     const next: Lesson = structuredClone(lesson);
@@ -233,8 +260,12 @@ export function formatMeasurement(m: Measurement): string {
   ].filter(Boolean);
   const excluded = exclusions.length > 0 ? `; excluded: ${exclusions.join('; ')}` : '';
   if (m.verdict === 'insufficient-data') {
-    return `measured: insufficient post-actuation data (${m.postSessions} session(s) since `
-      + `${m.appliedAt.slice(0, 10)}; need more to judge)${excluded}`;
+    const needed = m.sessionsNeeded != null && m.sessionsNeeded > 0
+      ? `, about ${m.sessionsNeeded.toLocaleString('en-US')} more sessions needed to detect a halving` : '';
+    return `not enough evidence yet: ${m.postSessions} sessions since ${m.appliedAt.slice(0, 10)}${needed}${excluded}`;
+  }
+  if (m.verdict === 'not-comparable') {
+    return `not comparable: ${(m.driftedDimensions ?? []).join(', ')} changed since the rule was added${excluded}`;
   }
   // relativeReduction > 0 means the shape recurred LESS after actuation; < 0
   // means MORE. Spell out the direction rather than leaning on a sign that

@@ -1,18 +1,12 @@
 import type { SessionEvent, SessionOutcome } from '../../session-trace.js';
 
-// Shared event-stream outcome inference. Rule order (earlier wins):
-//   1. Fresh mtime (within 5 min) → 'running'
-//   2. ctx.sawInterrupt → 'interrupted'
-//   3. ctx.sawFatalError → 'errored'
-//   4. Trailing tool_results: last 5 ≥ 80% failed AND last one failed → 'errored'
-//   5. Dangling tool_call (open IDs at end of stream) → 'gave_up'
-//   6. Any meaningful event present → 'completed'
-//   7. Otherwise → 'unknown'
-//
-// Callers MUST pass mtime when they have one. The previous codex.ts inline
-// version omitted both the mtime check and the sawInterrupt branch, which
-// caused recent codex sessions to misclassify as 'completed' instead of
-// 'running'. Promoting this to a shared module fixed that silently.
+// Shared outcome inference in event order. Fresh sessions are running.
+// An interrupt or fatal error ends the session only if no progress follows;
+// context flags are fallbacks when their corresponding events are absent.
+// Trailing tool failures still indicate an error. An unmatched tool call
+// indicates giving up only if neither progress nor a user message follows.
+// Otherwise, user messages or tool calls indicate completion; empty streams
+// remain unknown.
 
 export interface OutcomeContext {
   sawFatalError: boolean;
@@ -26,8 +20,26 @@ export function inferOutcome(events: SessionEvent[], ctx: OutcomeContext): Sessi
   if (ctx.mtime && Date.now() - ctx.mtime.getTime() < 5 * 60 * 1000) {
     return 'running';
   }
-  if (ctx.sawInterrupt) return 'interrupted';
-  if (ctx.sawFatalError) return 'errored';
+  let lastProgress = -1;
+  let lastUserMessage = -1;
+  let lastInterrupt = -1;
+  let lastFatalError = -1;
+  let sawErrorEvent = false;
+  const openCalls = new Map<string, number>();
+  for (const [index, event] of events.entries()) {
+    if (event.kind === 'agent_message' || event.kind === 'file_change'
+      || (event.kind === 'tool_result' && event.ok)) lastProgress = index;
+    if (event.kind === 'user_message') lastUserMessage = index;
+    else if (event.kind === 'interrupt') lastInterrupt = index;
+    else if (event.kind === 'error') {
+      sawErrorEvent = true;
+      if (event.fatal) lastFatalError = index;
+    } else if (event.kind === 'tool_call') openCalls.set(event.callId, index);
+    else if (event.kind === 'tool_result') openCalls.delete(event.callId);
+  }
+
+  if (lastInterrupt >= 0 ? lastInterrupt > lastProgress : ctx.sawInterrupt) return 'interrupted';
+  if (lastFatalError > lastProgress || (!sawErrorEvent && ctx.sawFatalError)) return 'errored';
 
   const toolResults = events.filter(
     (e): e is Extract<SessionEvent, { kind: 'tool_result' }> => e.kind === 'tool_result',
@@ -41,12 +53,9 @@ export function inferOutcome(events: SessionEvent[], ctx: OutcomeContext): Sessi
     }
   }
 
-  const openCalls = new Set<string>();
-  for (const e of events) {
-    if (e.kind === 'tool_call') openCalls.add(e.callId);
-    else if (e.kind === 'tool_result') openCalls.delete(e.callId);
+  for (const index of openCalls.values()) {
+    if (index > lastProgress && index > lastUserMessage) return 'gave_up';
   }
-  if (openCalls.size > 0) return 'gave_up';
 
   if (events.some((e) => e.kind === 'user_message' || e.kind === 'tool_call')) {
     return 'completed';

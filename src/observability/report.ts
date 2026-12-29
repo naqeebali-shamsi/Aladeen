@@ -1,4 +1,5 @@
 import type { RunDigest, SessionOutcome } from './session-trace.js';
+import { formatDuration } from './format.js';
 
 // Text reporter: produces a terminal-friendly summary of ingested digests.
 // Outputs a JSON-free human-readable view; consumers can also read the
@@ -140,11 +141,3 @@ function topEntries(map: Record<string, number>, n: number): Array<[string, numb
     .slice(0, n);
 }
 
-function formatDuration(ms: number): string {
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m${(s % 60).toString().padStart(2, '0')}s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return `${h}h${m.toString().padStart(2, '0')}m`;
-}

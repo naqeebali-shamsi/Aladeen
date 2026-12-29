@@ -9,6 +9,7 @@ import {
   type ErrorClass,
 } from '../session-trace.js';
 import { Scrubber } from '../scrubber.js';
+import { ProjectResolver } from '../project-identity.js';
 import { ExecutionStateSchema, type ExecutionState, type NodeResult } from '../../engine/types.js';
 import { classifyError } from './_shared/classify-error.js';
 
@@ -48,7 +49,10 @@ export interface AladeenIngestResult {
 }
 
 export class AladeenRunsIngester {
-  constructor(private readonly scrubber: Scrubber = new Scrubber()) {}
+  constructor(
+    private readonly scrubber: Scrubber = new Scrubber(),
+    private readonly resolver: ProjectResolver = new ProjectResolver(),
+  ) {}
 
   async listRunFiles(runsDir: string): Promise<string[]> {
     let entries: string[];
@@ -178,9 +182,11 @@ export class AladeenRunsIngester {
 
     const outcome = mapStatusToOutcome(state.status, opts.mtime);
 
+    const identity = this.resolver.resolve(state.context.cwd);
     const trace: SessionTrace = {
       schemaVersion: '1',
       sessionId: `aladeen:${state.runId}`,
+      client: { app: 'aladeen', initiator: 'script' },
       agentCli: {
         name: 'aladeen',
       },
@@ -188,6 +194,9 @@ export class AladeenRunsIngester {
         cwdScrubbed: this.scrubber.scrubPath(state.context.cwd),
         gitRepoNameHash: createHash('sha256').update(state.context.cwd).digest('hex').slice(0, 16),
         gitBranch: null,
+        projectId: identity?.projectId,
+        projectIdSource: identity?.source,
+        projectLabel: identity?.label,
       },
       startedAt: state.startedAt,
       endedAt: state.completedAt,
@@ -273,6 +282,7 @@ function makeStubTrace(runId: string, blueprintId: string | undefined, filePath:
     schemaVersion: '1',
     sessionId: `aladeen:${runId}`,
     agentCli: { name: 'aladeen' },
+    client: { app: 'aladeen', initiator: 'script' },
     workspace: { cwdScrubbed: '(unknown)' },
     outcome: 'unknown',
     events: [],

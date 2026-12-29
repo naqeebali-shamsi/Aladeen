@@ -185,9 +185,9 @@ function runnerWith(outcomes: Map<string, NodeResult>, runMode?: 'local-only' | 
 
 describe('BlueprintRunner — retry must NOT follow the default edge (Bug F: opencode dogfood)', () => {
   it('an agentic retry re-executes the same node when there is no on:retry edge — default edge does not absorb retry', async () => {
-    // Surfaced by dogfood-audex-2-opencode: implement returned retry (file-changes
-    // verifier downgraded a chatty agent), but the runner walked the default
-    // implement→typecheck edge as if implement succeeded — defeating the verifier.
+    // Surfaced by an opencode dogfood run: implement returned retry (the
+    // file-change gate downgraded a chatty agent), but the runner walked the
+    // default implement→typecheck edge as if implement succeeded — bypassing the gate.
     const bp: Blueprint = {
       id: 'agentic-retry-test',
       name: 'A (agentic) → B',

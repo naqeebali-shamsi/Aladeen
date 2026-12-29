@@ -1,6 +1,7 @@
+import { createRequire } from 'node:module';
 import { z } from 'zod';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { IngestStorage } from '../observability/storage.js';
+import { openStorage, type IngestStorage } from '../observability/storage.js';
 import { formatReport } from '../observability/report.js';
 import { replayFingerprint } from '../observability/replay.js';
 import { suggestRemedy } from '../observability/remedy.js';
@@ -9,17 +10,19 @@ import type { RunDigest } from '../observability/session-trace.js';
 import { LessonStore } from '../learning/store.js';
 import { rankLessons, formatLessons } from '../learning/learn.js';
 import type { Lesson } from '../learning/lesson.js';
+import { ProjectResolver } from '../observability/project-identity.js';
+import { HandoffStore } from '../intel/handoff.js';
+import { ExperimentStore } from '../intel/experiments.js';
+import { HiveStore } from '../intel/hive.js';
+import { registerHandoffTools } from './handoff-tools.js';
+import { registerCoachTools } from './coach-tools.js';
 
 // Aladeen as an MCP server. Wraps the same observability primitives the
 // CLI uses (IngestStorage / formatReport / replayFingerprint) so any
 // MCP-aware agent — Claude Code, opencode, Codex, Cursor, etc. — can query
 // Aladeen's accumulated knowledge mid-session via a single `.mcp.json` line.
 //
-// Two tools shipped in this MVP per ROADMAP Channel 2:
-//   - query_failure_patterns: returns the report text (bucketed failure
-//     fingerprints + edit loops + tool rollup), optionally filtered.
-//   - replay_fingerprint: returns the markdown drill-down for a single
-//     pattern fingerprint.
+// Tools cover failure analysis, lessons, handoffs, coaching, and setup advice.
 //
 // Two resources shipped:
 //   - aladeen://digests           → JSON array of every RunDigest on disk
@@ -37,32 +40,25 @@ export interface BuildServerOptions {
   storage?: IngestStorage;
   // Override the lesson store (.aladeen/lessons). Same repoRoot fallback.
   lessonStore?: LessonStore;
+  homeDir?: string;
+  resolver?: ProjectResolver;
 }
 
 export function buildServer(opts: BuildServerOptions = {}): McpServer {
-  const storage = opts.storage ?? new IngestStorage(opts.repoRoot ?? process.cwd());
-  const lessonStore = opts.lessonStore ?? new LessonStore(opts.repoRoot ?? process.cwd());
+  const repoRoot = opts.repoRoot ?? process.cwd();
+  const storage = opts.storage ?? openStorage(repoRoot);
+  const lessonStore = opts.lessonStore ?? new LessonStore(repoRoot);
+  const resolver = opts.resolver ?? new ProjectResolver({ homeDir: opts.homeDir });
+  const { version } = z.object({ version: z.string() }).parse(createRequire(import.meta.url)('../../package.json'));
 
   const server = new McpServer(
-    { name: 'aladeen', version: '0.3.0' },
+    { name: 'aladeen', version },
     {
       capabilities: {
         tools: {},
         resources: {},
       },
-      instructions: [
-        'Aladeen is an observability + learning layer over agent CLI session logs.',
-        'Use query_failure_patterns to see which failure shapes have recurred in this',
-        'repo. Use replay_fingerprint(fp) to drill into a specific bucket and see',
-        'concrete file/tool/error aggregates. Use suggest_remedy(fp) for an actionable',
-        'read-only remedy; it suggests, never executes. Use query_lessons to read the',
-        'distilled, decay-ranked guardrails Aladeen has mined across sessions — read',
-        'these at the start of a task to avoid the mistakes that recurred before.',
-        'Use suggest_loops to see which recurring workflows could be automated as a',
-        'Claude Code /loop, a /schedule routine, or a .claude/loop.md check — read-only',
-        'suggestions, it never creates or runs them.',
-        'Resources expose the raw digests and individual session traces.',
-      ].join(' '),
+      instructions: 'At the start of work call resume_project, coach_tip, and query_lessons. Before switching tools or hitting a limit call save_handoff. Other tools provide failure analysis, coaching, and setup advice.',
     },
   );
 
@@ -197,13 +193,14 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     {
       title: 'Query learned lessons',
       description:
-        'Returns the decay-ranked lessons Aladeen has mined from this repo\'s agent ' +
+        'Returns the decay-ranked lessons Aladeen has mined from this project\'s agent ' +
         'session logs — recurring failure shapes (repeated tool failures, edit loops, ' +
         'interrupts, error storms, thrash) with their evidence counts, lifecycle status ' +
         '(hypothesis / corroborated / actuated / verified), and — for actuated lessons — ' +
         'an observational before/after recurrence measurement. Read these at the start of ' +
         'a task to avoid the mistakes that recurred before. Knowledge only; it executes nothing.',
       inputSchema: {
+        project_path: z.string().optional().describe('Path to the project. Defaults to the server repository root.'),
         include_retired: z.boolean().optional()
           .describe('Include lessons that decayed below the retention floor. Default false.'),
         limit: z.number().int().positive().max(100).optional()
@@ -211,18 +208,27 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
       },
     },
     async (input) => {
-      const all = await lessonStore.list();
+      const identity = resolver.resolve(input.project_path ?? repoRoot);
+      if (!identity) {
+        const text = 'Could not identify the project. Please provide project_path.';
+        return { content: [{ type: 'text', text }], structuredContent: { text }, isError: true };
+      }
+      const lessons = await lessonStore.list();
+      const excludedUnscoped = lessons.filter((l) => !l.scope.projectId).length;
+      const all = lessons.filter((l) => l.scope.projectId === identity.projectId);
       const active = input.include_retired ? all : all.filter((l) => l.status !== 'retired');
       const ranked = rankLessons(active).slice(0, input.limit ?? 25);
-      const text = ranked.length === 0
+      const text = (ranked.length === 0
         ? 'No lessons yet. Run `aladeen ingest <source>` then `aladeen learn`.'
-        : formatLessons(ranked, { includeRetired: input.include_retired });
+        : formatLessons(ranked, { includeRetired: input.include_retired }))
+        + `\nLessons excluded without a project: ${excludedUnscoped}.`;
       // isError intentionally absent — an empty lesson store is a valid initial
       // state, not a lookup failure (unlike replay/remedy on an unknown fp).
       return {
         content: [{ type: 'text', text }],
         structuredContent: {
           totalLessons: all.length,
+          excludedUnscoped,
           activeLessons: all.filter((l) => l.status !== 'retired').length,
           returned: ranked.length,
           lessons: ranked.map(toStructuredLesson),
@@ -340,6 +346,12 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     },
   );
 
+  registerHandoffTools(server, { storage, repoRoot, resolver, store: new HandoffStore(opts.homeDir) });
+  registerCoachTools(server, {
+    storage, repoRoot, resolver,
+    experiments: new ExperimentStore(opts.homeDir),
+    hive: new HiveStore(opts.homeDir),
+  });
   return server;
 }
 
@@ -376,6 +388,9 @@ function toStructuredLesson(l: Lesson) {
           postSessions: l.measurement.postSessions,
           relativeReduction: l.measurement.relativeReduction,
           excludedNoTimestamp: l.measurement.excludedNoTimestamp,
+          pValue: l.measurement.pValue,
+          sessionsNeeded: l.measurement.sessionsNeeded,
+          driftedDimensions: l.measurement.driftedDimensions,
         }
       : undefined,
   };

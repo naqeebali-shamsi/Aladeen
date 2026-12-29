@@ -31,14 +31,13 @@ export const LESSON_CATEGORIES = [
 ] as const;
 export type LessonCategory = (typeof LESSON_CATEGORIES)[number];
 
-// Lifecycle. Forward-only except `retired`, which decay can reach from any
-// non-actuated state. `verified` is reserved for the recurrence-measurement
-// step (post-actuation recurrence drop) — nothing sets it in v1.
+// Verified lessons return to actuated when measurement no longer supports a
+// recurrence drop. Decay can retire non-actuated lessons.
 export const LESSON_STATUSES = [
   'hypothesis',     // observed in 1 distinct session
   'corroborated',   // observed in >=2 distinct sessions
   'actuated',       // written to an actuation surface
-  'verified',       // post-actuation recurrence measurably dropped (future)
+  'verified',       // post-actuation recurrence measurably dropped
   'retired',        // decayed below the retention floor; kept for audit
 ] as const;
 export type LessonStatus = (typeof LESSON_STATUSES)[number];
@@ -92,10 +91,11 @@ export type Actuation = z.infer<typeof ActuationSchema>;
 // guardrail MAY be working; it is not proof (the shape was actuated because it
 // was common, so some regression to the mean is expected, and session mix
 // drifts for unrelated reasons). The UI must render it with denominators and
-// never claim causation. Only `improved` with >= MIN_POST_SESSIONS flips a
-// lesson actuated -> verified; nothing here ever retires a lesson.
+// never claim causation. Only a statistically supported, comparable
+// improvement flips a lesson to verified; measurement never retires a lesson.
 export const MEASUREMENT_VERDICTS = [
-  'insufficient-data',  // too few post-actuation sessions to say anything
+  'insufficient-data',  // not enough evidence to judge
+  'not-comparable',     // session mix changed between windows
   'improved',           // post rate fell materially below pre rate
   'unchanged',          // within the noise band
   'regressed',          // post rate rose above pre rate (surface, never auto-act)
@@ -121,6 +121,9 @@ export const MeasurementSchema = z.object({
   // Optional so measurements written before scoped eligibility still parse.
   excludedScope: z.number().int().nonnegative().optional(),
   duplicateObservations: z.number().int().nonnegative().optional(),
+  pValue: z.number().min(0).max(1).nullable().optional(),
+  sessionsNeeded: z.number().int().nonnegative().nullable().optional(),
+  driftedDimensions: z.array(z.string()).optional(),
   verdict: z.enum(MEASUREMENT_VERDICTS),
 });
 export type Measurement = z.infer<typeof MeasurementSchema>;

@@ -3,6 +3,7 @@ import {
   DEFAULT_DECAY_PARAMS,
   computeImportance,
   computeRetention,
+  relevanceScore,
   initialDecayState,
   stepDecay,
 } from './decay.js';
@@ -30,6 +31,21 @@ function lessonAt(opts: {
     decay: { ...initialDecayState(NOW), layer: opts.layer ?? 'short' },
   };
 }
+
+describe('relevanceScore', () => {
+  it('ranks an old recurring pattern above a recent one-off', () => {
+    expect(relevanceScore({ sessionCount: 3, lastSeenMs: NOW.getTime() - 365 * 86_400_000 }, NOW))
+      .toBeGreaterThan(relevanceScore({ sessionCount: 1, lastSeenMs: NOW.getTime() }, NOW));
+  });
+
+  it('prefers recent patterns at equal frequency and treats undated as neutral', () => {
+    const recent = relevanceScore({ sessionCount: 2, lastSeenMs: NOW.getTime() }, NOW);
+    expect(recent).toBeGreaterThan(relevanceScore({ sessionCount: 2, lastSeenMs: NOW.getTime() - 30 * 86_400_000 }, NOW));
+    expect(relevanceScore({ sessionCount: 2, lastSeenMs: null }, NOW)).toBe(recent);
+    expect(relevanceScore({ sessionCount: 40, lastSeenMs: NOW.getTime() - 365 * 86_400_000 }, NOW))
+      .toBeGreaterThan(relevanceScore({ sessionCount: 39, lastSeenMs: NOW.getTime() }, NOW));
+  });
+});
 
 describe('computeImportance', () => {
   it('grows monotonically with distinct-session frequency', () => {

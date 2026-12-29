@@ -11,6 +11,8 @@ import { inferOutcome } from './_shared/outcome.js';
 import { classifyError } from './_shared/classify-error.js';
 import { classifyUserMessageOrigin } from './_shared/classify-origin.js';
 import { msToIso } from './_shared/time.js';
+import { dominantModel, providerForModel } from './_shared/labels.js';
+import { ProjectResolver } from '../project-identity.js';
 
 // Ingester for SST opencode. Sessions live in a SQLite DB at
 //   ~/.local/share/opencode/opencode.db   (global, all projects)
@@ -133,7 +135,7 @@ export class OpencodeIngester {
   private readonly scrubber: Scrubber;
   private readonly sqlExec: SqlExec;
 
-  constructor(opts: OpencodeIngesterOptions = {}) {
+  constructor(opts: OpencodeIngesterOptions = {}, private readonly resolver: ProjectResolver = new ProjectResolver()) {
     this.scrubber = opts.scrubber ?? new Scrubber();
     this.sqlExec = opts.sqlExec ?? defaultSqlExec;
   }
@@ -170,7 +172,8 @@ export class OpencodeIngester {
 
     // Build message → role map and tokenize cost rollup.
     const messageById = new Map<string, MessageData>();
-    const erroredMessages: Array<{ ts: string | undefined; text: string }> = [];
+    const messageOrder = new Map<string, number>();
+    const erroredMessages: Array<{ order: number; ts: string | undefined; text: string }> = [];
     let agentCliVersion: string | undefined;
     const cost = {
       inputTokens: 0,
@@ -180,7 +183,8 @@ export class OpencodeIngester {
       any: false,
     };
 
-    for (const row of messageRows) {
+    for (const [order, row] of messageRows.entries()) {
+      messageOrder.set(row.id, order);
       const data = safeParseJson<MessageData>(row.data);
       if (data) {
         messageById.set(row.id, data);
@@ -193,6 +197,7 @@ export class OpencodeIngester {
         }
         if (data.error) {
           erroredMessages.push({
+            order,
             ts: msToIso(row.time_updated || row.time_created),
             text: extractOpencodeErrorText(data.error),
           });
@@ -220,7 +225,26 @@ export class OpencodeIngester {
       timestamp: msToIso(session.time_created),
     });
 
+    let nextError = 0;
+    const emitErrorsBefore = (order: number) => {
+      while (nextError < erroredMessages.length && erroredMessages[nextError].order < order) {
+        const err = erroredMessages[nextError++];
+        events.push({
+          kind: 'error',
+          seq: nextSeq(),
+          timestamp: err.ts,
+          source: srcRef(),
+          errorClass: classifyError(err.text),
+          message: this.scrubber.scrubMessage(err.text).text,
+          fatal: true,
+        });
+        sawFatalError = true;
+      }
+    };
+
     for (const part of partRows) {
+      const order = messageOrder.get(part.message_id);
+      if (order !== undefined) emitErrorsBefore(order);
       const partData = safeParseJson<PartData>(part.data);
       if (!partData) continue;
       const message = messageById.get(part.message_id);
@@ -324,20 +348,7 @@ export class OpencodeIngester {
       }
     }
 
-    // Emit a fatal error event per errored assistant turn (feeds inferOutcome
-    // rule 3). Positioned before session_end; seq stays monotonic.
-    for (const err of erroredMessages) {
-      events.push({
-        kind: 'error',
-        seq: nextSeq(),
-        timestamp: err.ts,
-        source: srcRef(),
-        errorClass: classifyError(err.text),
-        message: this.scrubber.scrubMessage(err.text).text,
-        fatal: true,
-      });
-      sawFatalError = true;
-    }
+    emitErrorsBefore(Infinity);
 
     events.push({
       kind: 'session_end',
@@ -353,9 +364,20 @@ export class OpencodeIngester {
       mtime: session.time_updated ? new Date(session.time_updated) : undefined,
     });
 
+    const messages = [...messageById.values()].filter((message) => message.role === 'assistant');
+    const model = dominantModel(messages.map((message) => message.modelID ?? message.model?.modelID));
+    const provider = dominantModel(messages
+      .filter((message) => (message.modelID ?? message.model?.modelID) === model)
+      .map((message) => message.providerID ?? message.model?.providerID)) ?? providerForModel(model);
+    const identity = this.resolver.resolve(session.directory);
+    const firstUserMessage = events.find((event) => event.kind === 'user_message');
+    const firstText = firstUserMessage?.kind === 'user_message' ? firstUserMessage.text : undefined;
+    const scripted = firstText !== undefined && firstText.length >= 2
+      && firstText.startsWith('"') && firstText.endsWith('"');
     const trace: SessionTrace = {
       schemaVersion: '1',
       sessionId: `opencode:${session.id}`,
+      client: { app: 'opencode', initiator: session.parent_id ? 'subagent' : scripted ? 'script' : 'human', model, provider },
       parentSessionId: session.parent_id ? `opencode:${session.parent_id}` : undefined,
       agentCli: {
         name: 'opencode',
@@ -365,6 +387,9 @@ export class OpencodeIngester {
         cwdScrubbed: this.scrubber.scrubPath(session.directory),
         gitRepoNameHash: createHash('sha256').update(session.project_id).digest('hex').slice(0, 16),
         gitBranch: null,
+        projectId: identity?.projectId,
+        projectIdSource: identity?.source,
+        projectLabel: identity?.label,
       },
       startedAt: msToIso(session.time_created),
       endedAt: msToIso(session.time_updated),

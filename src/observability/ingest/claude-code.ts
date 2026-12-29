@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -8,10 +8,12 @@ import {
   type SessionOutcome,
 } from '../session-trace.js';
 import { Scrubber } from '../scrubber.js';
-import { parseJsonl } from './_shared/jsonl.js';
+import { parseJsonl, readJsonlFile, type RawLine } from './_shared/jsonl.js';
+import { dominantModel, providerForModel } from './_shared/labels.js';
 import { inferOutcome } from './_shared/outcome.js';
 import { classifyError } from './_shared/classify-error.js';
 import { classifyUserMessageOrigin } from './_shared/classify-origin.js';
+import { ProjectResolver, type ProjectIdentity } from '../project-identity.js';
 import { projectIdForPath } from '../../learning/scope.js';
 
 // Ingester for Claude Code .jsonl session files. The on-disk layout under
@@ -76,7 +78,10 @@ const TOOLS_THAT_WRITE = new Set([
 ]);
 
 export class ClaudeCodeIngester {
-  constructor(private readonly scrubber: Scrubber = new Scrubber()) {}
+  constructor(
+    private readonly scrubber: Scrubber = new Scrubber(),
+    private readonly resolver: ProjectResolver = new ProjectResolver(),
+  ) {}
 
   // Walk a Claude Code project directory and return every session file
   // (top-level + subagents). Caller decides which ones to ingest.
@@ -114,9 +119,8 @@ export class ClaudeCodeIngester {
   }
 
   async ingestFile(source: IngestSourceFile): Promise<IngestResult> {
-    const text = await readFile(source.filePath, 'utf-8');
-    const stats = await stat(source.filePath);
-    return this.ingestText(text, source, { mtime: stats.mtime });
+    const [lines, stats] = await Promise.all([readJsonlFile(source.filePath), stat(source.filePath)]);
+    return this.ingestLines(lines, source, { mtime: stats.mtime });
   }
 
   ingestText(
@@ -124,7 +128,22 @@ export class ClaudeCodeIngester {
     source: IngestSourceFile,
     opts: { mtime?: Date } = {},
   ): IngestResult {
-    const lines = parseJsonl(text);
+    return this.ingestLines(parseJsonl(text), source, opts);
+  }
+
+  private ingestLines(lines: RawLine[], source: IngestSourceFile, opts: { mtime?: Date }): IngestResult {
+    const entrypoint = lines.map(({ raw }) => raw['entrypoint']).find((value): value is string => typeof value === 'string');
+    const app = entrypoint === undefined ? 'claude-code'
+      : entrypoint === 'claude-desktop' ? 'claude-desktop'
+      : entrypoint === 'cli' ? 'claude-code-cli'
+      : entrypoint === 'claude-vscode' ? 'claude-code-vscode'
+      : ['sdk-ts', 'sdk-cli', 'sdk-py'].includes(entrypoint) ? 'claude-agent-sdk'
+      : `claude-${entrypoint}`;
+    const baseInitiator = source.parentSessionId || (lines.length > 0 && lines.every(({ raw }) => raw['isSidechain'] === true))
+      ? 'subagent' : entrypoint?.startsWith('sdk') ? 'script'
+      : entrypoint && ['claude-desktop', 'cli', 'claude-vscode'].includes(entrypoint) ? 'human' : 'unknown';
+    const models: Array<string | undefined> = [];
+    let gitBranch: string | null = null;
     const events: SessionEvent[] = [];
     const skippedTypes: Record<string, number> = {};
     const warnings: string[] = [];
@@ -144,13 +163,16 @@ export class ClaudeCodeIngester {
 
     // Pairing map: tool_use_id -> {toolName, callSeq, args}. We use this
     // when emitting file_change events from successful Edit/Write calls.
-    const callIndex = new Map<string, { toolName: string; args: Record<string, unknown> }>();
+    const callIndex = new Map<string, { toolName: string; args: Record<string, unknown>; rawFilePath?: string }>();
+    const changedFiles: string[] = [];
 
     let seq = 0;
     const nextSeq = () => seq++;
 
     const projectDirName = path.basename(path.dirname(source.filePath));
-    const transcriptCwds = new Map<string, string>();
+    const transcriptCwds = new Map<string, ProjectIdentity>();
+    let firstCwd: string | undefined;
+    let firstRawCwd: string | undefined;
     let invalidTranscriptCwd = false;
 
     events.push({
@@ -160,15 +182,28 @@ export class ClaudeCodeIngester {
     });
 
     for (const { raw, lineNumber } of lines) {
-      // Read source metadata only. Prompt content and tool arguments can name
-      // arbitrary paths and must never establish a session's project scope.
+      // Prefer transcript metadata before considering successful file changes.
       if (Object.hasOwn(raw, 'cwd')) {
         const cwd = raw['cwd'];
-        const id = typeof cwd === 'string' ? projectIdForPath(cwd) : undefined;
-        if (id && typeof cwd === 'string') transcriptCwds.set(id, cwd);
-        else invalidTranscriptCwd = true;
+        if (typeof cwd === 'string') {
+          firstRawCwd ??= cwd;
+          if (!transcriptCwds.has(cwd)) {
+            const identity = this.resolver.resolve(cwd);
+            if (identity) {
+              transcriptCwds.set(cwd, identity);
+              firstCwd ??= cwd;
+            } else if (!projectIdForPath(cwd)) invalidTranscriptCwd = true;
+          }
+        } else invalidTranscriptCwd = true;
+      }
+      if (typeof raw['gitBranch'] === 'string' && raw['gitBranch'] !== '' && raw['gitBranch'] !== 'HEAD') {
+        gitBranch = this.scrubber.scrubMessage(raw['gitBranch']).text;
       }
       const type = typeof raw['type'] === 'string' ? (raw['type'] as string) : 'unknown';
+      if (type === 'assistant' && raw['message'] && typeof raw['message'] === 'object'
+        && 'model' in raw['message'] && typeof raw['message'].model === 'string') {
+        models.push(raw['message'].model);
+      }
       const ts = typeof raw['timestamp'] === 'string' ? (raw['timestamp'] as string) : undefined;
       if (ts) {
         if (!earliestTs || ts < earliestTs) earliestTs = ts;
@@ -204,29 +239,36 @@ export class ClaudeCodeIngester {
       if (type === 'user') {
         const message = (raw['message'] as RawMessage | undefined) ?? {};
         const content = message.content;
-
-        if (typeof content === 'string') {
-          const scrubbed = this.scrubber.scrubMessage(content);
+        const injected = raw['isMeta'] === true
+          || (raw['isSidechain'] === true && !source.parentSessionId);
+        const emitUserText = (text: string) => {
+          const scrubbed = this.scrubber.scrubMessage(text);
           events.push({
             kind: 'user_message',
             seq: nextSeq(),
             timestamp: ts,
             source: srcRef,
             text: scrubbed.text,
-            origin: classifyUserMessageOrigin(scrubbed.text),
+            origin: injected ? 'injected' : classifyUserMessageOrigin(scrubbed.text),
           });
+          if (text.trimStart().startsWith('[Request interrupted by user')) {
+            sawInterrupt = true;
+            events.push({
+              kind: 'interrupt',
+              seq: nextSeq(),
+              timestamp: ts,
+              source: srcRef,
+              initiator: 'user',
+            });
+          }
+        };
+
+        if (typeof content === 'string') {
+          emitUserText(content);
         } else if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'text' && typeof block.text === 'string') {
-              const scrubbed = this.scrubber.scrubMessage(block.text);
-              events.push({
-                kind: 'user_message',
-                seq: nextSeq(),
-                timestamp: ts,
-                source: srcRef,
-                text: scrubbed.text,
-                origin: classifyUserMessageOrigin(scrubbed.text),
-              });
+              emitUserText(block.text);
             } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
               const ok = block.is_error !== true;
               const outputText = stringifyToolResultContent(block.content);
@@ -254,6 +296,7 @@ export class ClaudeCodeIngester {
                     ? (call.args['file_path'] as string)
                     : undefined;
                   if (fileArg) {
+                    if (call.rawFilePath) changedFiles.push(call.rawFilePath);
                     const newContent = pickWrittenContent(call.toolName, call.args);
                     events.push({
                       kind: 'file_change',
@@ -301,10 +344,11 @@ export class ClaudeCodeIngester {
             } else if (block.type === 'tool_use'
                        && typeof block.id === 'string'
                        && typeof block.name === 'string') {
-              const args = block.input && typeof block.input === 'object'
-                ? this.scrubber.scrubArgs(block.input as Record<string, unknown>)
-                : {};
-              callIndex.set(block.id, { toolName: block.name, args });
+              const rawArgs = block.input && typeof block.input === 'object'
+                ? block.input as Record<string, unknown> : {};
+              const args = this.scrubber.scrubArgs(rawArgs);
+              callIndex.set(block.id, { toolName: block.name, args,
+                rawFilePath: typeof rawArgs['file_path'] === 'string' ? rawArgs['file_path'] : undefined });
               events.push({
                 kind: 'tool_call',
                 seq: nextSeq(),
@@ -367,21 +411,37 @@ export class ClaudeCodeIngester {
       mtime: opts.mtime,
     });
 
-    const transcriptCwd = !invalidTranscriptCwd && transcriptCwds.size === 1
-      ? transcriptCwds.values().next().value
+    const identities = new Map([...transcriptCwds.values()].map((identity) => [identity.projectId, identity]));
+    const cwdIdentity = !invalidTranscriptCwd && identities.size === 1
+      ? identities.values().next().value
       : undefined;
-    if (transcriptCwds.size > 1 || invalidTranscriptCwd) {
+    const identity = cwdIdentity ?? this.resolver.resolveFromFiles(changedFiles, firstRawCwd);
+    const transcriptCwd = cwdIdentity ? firstCwd : undefined;
+    if (!identity && (identities.size > 1 || invalidTranscriptCwd)) {
       warnings.push('Conflicting or invalid transcript cwd metadata; project identity is unknown.');
     }
+    const model = dominantModel(models);
+    const initiator = baseInitiator === 'human'
+      && !events.some((event) => event.kind === 'user_message' && event.origin === 'human')
+      ? 'script' : baseInitiator;
     const trace: SessionTrace = {
       schemaVersion: '1',
       sessionId: source.sessionId,
       parentSessionId: source.parentSessionId,
       agentCli: { name: 'claude-code' },
+      client: {
+        app,
+        provider: providerForModel(model) ?? 'anthropic',
+        model,
+        initiator,
+      },
       workspace: {
         cwdScrubbed: this.scrubber.scrubPath(transcriptCwd ?? decodeProjectDirName(projectDirName)),
         gitRepoNameHash: createHash('sha256').update(projectDirName).digest('hex').slice(0, 16),
-        gitBranch: null,
+        gitBranch,
+        projectId: identity?.projectId,
+        projectIdSource: identity?.source,
+        projectLabel: identity?.label,
       },
       startedAt: earliestTs,
       endedAt: latestTs,

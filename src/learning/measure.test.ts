@@ -5,7 +5,8 @@ import {
   formatMeasurement,
   type SessionObservation,
 } from './measure.js';
-import type { Lesson, LessonStatus } from './lesson.js';
+import { MeasurementSchema, type Lesson, type LessonStatus } from './lesson.js';
+import { makeFacts } from '../intel/__fixtures__/facts.js';
 
 const NOW = new Date('2026-06-12T12:00:00.000Z');
 const APPLIED = '2026-04-01T00:00:00.000Z';
@@ -51,7 +52,7 @@ function obs(id: string, daysFromApplied: number, exhibits: boolean): SessionObs
 function window(prefix: string, total: number, exhibiting: number, side: 'pre' | 'post'): SessionObservation[] {
   const sign = side === 'pre' ? -1 : 1;
   return Array.from({ length: total }, (_, i) =>
-    obs(`${prefix}-${i}`, sign * (i + 1), i < exhibiting));
+    obs(`${prefix}-${i}`, sign * (i + 1) / 1440, i < exhibiting));
 }
 
 describe('measureLesson', () => {
@@ -78,7 +79,7 @@ describe('measureLesson', () => {
   });
 
   it('reports unchanged inside the noise band', () => {
-    const observations = [...window('pre', 20, 10, 'pre'), ...window('post', 10, 5, 'post')];
+    const observations = [...window('pre', 100, 50, 'pre'), ...window('post', 100, 50, 'post')];
     const m = measureLesson(lesson(), observations, NOW)!;
     expect(m.verdict).toBe('unchanged');
   });
@@ -91,9 +92,7 @@ describe('measureLesson', () => {
   });
 
   it('reports regressed when a shape ABSENT before actuation appears after (preRate 0)', () => {
-    // The bug the pre-publish review caught: preExhibiting 0 with a non-zero
-    // post rate must not be called "unchanged" — the shape appeared post-rule.
-    const observations = [...window('pre', 10, 0, 'pre'), ...window('post', 6, 3, 'post')];
+    const observations = [...window('pre', 50, 0, 'pre'), ...window('post', 50, 15, 'post')];
     const m = measureLesson(lesson(), observations, NOW)!;
     expect(m.preRate).toBe(0);
     expect(m.relativeReduction).toBeUndefined();
@@ -186,10 +185,114 @@ describe('measureLessons', () => {
   });
 });
 
+describe('evidence gates', () => {
+  it('does not verify a rare shape with nine clean sessions', () => {
+    const observations = [...window('pre', 255, 7, 'pre'), ...window('post', 9, 0, 'post')];
+    const m = measureLesson(lesson(), observations, NOW)!;
+    expect(m.verdict).toBe('insufficient-data');
+    expect(m.pValue).toBeGreaterThan(0.05);
+    expect(m.sessionsNeeded).toBeGreaterThan(1000);
+    expect(formatMeasurement(m)).toContain('more sessions needed to detect a halving');
+  });
+
+  it('supports a large drop with ample observations', () => {
+    const observations = [...window('pre', 200, 100, 'pre'), ...window('post', 200, 20, 'post')];
+    const m = measureLesson(lesson(), observations, NOW)!;
+    expect(m.verdict).toBe('improved');
+    expect(m.pValue).toBeLessThan(0.05);
+  });
+
+  it('does not call a zero-baseline appearance a regression without evidence', () => {
+    const observations = [...window('pre', 10, 0, 'pre'), ...window('post', 6, 1, 'post')];
+    const m = measureLesson(lesson(), observations, NOW)!;
+    expect(m.verdict).toBe('insufficient-data');
+    expect(m.sessionsNeeded).toBeNull();
+  });
+
+  it('flags a significant regression even when the model changes', () => {
+    const observations = [
+      ...window('pre', 40, 4, 'pre').map(o => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, model: 'claude-opus-4' }) })),
+      ...window('post', 40, 30, 'post').map(o => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, model: 'claude-opus-5' }) })),
+    ];
+    const result = measureLessons([lesson({ status: 'verified' })], observations, NOW);
+    expect(result.lessons[0].measurement?.driftedDimensions).toContain('model');
+    expect(result.lessons[0].measurement?.verdict).toBe('regressed');
+    expect(result.lessons[0].status).toBe('actuated');
+  });
+
+  it.each([
+    ['claude-opus-5-5', 'claude-opus-5-6'],
+    ['gpt-6.2-x', 'gpt-6.3-x'],
+    ['claude-opus-5-5-20260101', 'claude-opus-5-6-2026-12-01'],
+  ])('does not treat point releases %s and %s as model drift', (before, after) => {
+    const observations = [
+      ...window('pre', 40, 30, 'pre').map(o => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, model: before }) })),
+      ...window('post', 40, 2, 'post').map(o => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, model: after }) })),
+    ];
+    const m = measureLesson(lesson(), observations, NOW)!;
+    expect(m.driftedDimensions).not.toContain('model');
+    expect(m.verdict).toBe('improved');
+  });
+
+  it('requires enough baseline and post sessions for an unchanged verdict', () => {
+    const m = measureLesson(lesson(), [...window('pre', 4, 2, 'pre'), ...window('post', 60, 30, 'post')], NOW)!;
+    expect(m.verdict).toBe('insufficient-data');
+    expect(m.sessionsNeeded).toBeGreaterThan(0);
+    const reverse = measureLesson(lesson(), [...window('pre', 60, 30, 'pre'), ...window('post', 4, 2, 'post')], NOW)!;
+    expect(m.sessionsNeeded).toBe(reverse.sessionsNeeded);
+    expect(formatMeasurement(m)).toContain('more sessions needed');
+  });
+
+  it('rejects comparisons when the app changes', () => {
+    const observations = [
+      ...window('pre', 40, 30, 'pre').map((o) => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, app: 'first' }) })),
+      ...window('post', 40, 2, 'post').map((o) => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, app: 'second' }) })),
+    ];
+    const result = measureLessons([lesson({ status: 'verified' })], observations, NOW);
+    const m = result.lessons[0].measurement!;
+    expect(m.verdict).toBe('not-comparable');
+    expect(m.driftedDimensions).toContain('app');
+    expect(formatMeasurement(m)).toContain('not comparable: app changed since the rule was added');
+    expect(result.lessons[0].status).toBe('actuated');
+  });
+
+  it('does not infer drift from a partially observed session mix', () => {
+    const pre = window('pre', 40, 30, 'pre')
+      .map((o) => ({ ...o, facts: makeFacts({ sessionId: o.sessionId, app: 'first' }) }));
+    const post = window('post', 40, 2, 'post')
+      .map((o, i) => i === 0 ? o : { ...o, facts: makeFacts({ sessionId: o.sessionId, app: 'second' }) });
+    const m = measureLesson(lesson(), [...pre, ...post], NOW)!;
+    expect(m.verdict).toBe('improved');
+    expect(m.driftedDimensions).toEqual([]);
+  });
+
+  it('corrects simultaneous weak effects before verifying', () => {
+    const observations = [...window('pre', 40, 20, 'pre'), ...window('post', 40, 10, 'post')];
+    expect(measureLesson(lesson(), observations, NOW)!.verdict).toBe('improved');
+    const result = measureLessons(Array.from({ length: 10 }, () => lesson()), observations, NOW);
+    expect(result.verified).toBe(0);
+    expect(result.lessons.every((l) => l.measurement!.pValue! >= 0.05)).toBe(true);
+  });
+
+  it('accepts legacy measurements without the new evidence fields', () => {
+    const m = measureLesson(lesson(), [...window('pre', 10, 5, 'pre'), ...window('post', 5, 0, 'post')], NOW)!;
+    const { pValue: _pValue, sessionsNeeded: _sessionsNeeded, driftedDimensions: _driftedDimensions, ...legacy } = m;
+    expect(MeasurementSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  it('uses all recognized agent CLIs in scope', () => {
+    const input = lesson();
+    input.scope.agentClis = ['cursor'];
+    const observations = [...window('pre', 20, 16, 'pre'), ...window('post', 10, 1, 'post')]
+      .map((o) => ({ ...o, agentCli: 'cursor' }));
+    expect(measureLesson(input, observations, NOW)!.verdict).toBe('improved');
+  });
+});
+
 describe('formatMeasurement', () => {
   it('renders the insufficient-data case with the post count', () => {
     const m = measureLesson(lesson(), [...window('pre', 10, 8, 'pre'), ...window('post', 2, 0, 'post')], NOW)!;
-    expect(formatMeasurement(m)).toContain('insufficient post-actuation data (2 session(s)');
+    expect(formatMeasurement(m)).toContain('not enough evidence yet: 2 sessions since');
   });
 
   it('renders rates, denominators, direction, and the causality caveat for improved', () => {
@@ -312,9 +415,9 @@ describe('scoped recurrence boundaries', () => {
   });
 
   it.each(['regressed', 'unchanged', 'insufficient-data'] as const)('withdraws verified status when current evidence is %s', (verdict) => {
-    const post = verdict === 'regressed' ? window('post', 10, 10, 'post')
-      : verdict === 'unchanged' ? window('post', 10, 8, 'post') : window('post', 2, 0, 'post');
-    const r = measureLessons([lesson({ status: 'verified' })], [...window('pre', 10, 8, 'pre'), ...post], NOW);
+    const post = verdict === 'regressed' ? window('post', 100, 100, 'post')
+      : verdict === 'unchanged' ? window('post', 100, 80, 'post') : window('post', 2, 0, 'post');
+    const r = measureLessons([lesson({ status: 'verified' })], [...window('pre', 100, 80, 'pre'), ...post], NOW);
     expect(r.lessons[0].measurement?.verdict).toBe(verdict);
     expect(r.lessons[0].status).toBe('actuated');
     expect(r.lessons[0].revisions.at(-1)?.change).toBe('status:verified->actuated');

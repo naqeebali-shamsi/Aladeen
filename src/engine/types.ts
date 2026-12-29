@@ -234,7 +234,7 @@ export interface ExecutionState {
   escalationReason?: string;
   /** Optional run policy metadata (local-only mode, budgets). */
   runPolicy?: RunPolicy;
-  /** Optional quality snapshots (verifier + evaluator outcomes). */
+  /** Optional quality snapshots (gate + evaluator outcomes). */
   quality?: QualitySnapshot;
 }
 

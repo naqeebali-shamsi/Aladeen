@@ -1,4 +1,5 @@
 ﻿import { ERROR_CLASSES } from '../observability/session-trace.js';
+import { KNOWN_AGENT_CLIS } from '../observability/agent-clis.js';
 import { LessonSchema, type Lesson, type LessonCategory } from './lesson.js';
 
 // Policy for built-in deterministic lessons with references resolved against
@@ -11,7 +12,6 @@ export const MIN_REVIEW_RETENTION = 0.3;
 export const MAX_EVIDENCE_AGE_DAYS = 30;
 export const MAX_DECAY_AGE_DAYS = 2;
 const DAY_MS = 86_400_000;
-const SUPPORTED_PROVIDERS = new Set(['claude-code', 'opencode', 'codex', 'openclaw', 'aladeen']);
 const DETECTORS = new Set([
   'repeated-tool-failure', 'edit-loop', 'interrupt-mid-action', 'error-storm',
   'completed-but-thrashed', 'vague-opening-ask', 'correction-followup', 'multi-intent-ask',
@@ -99,7 +99,7 @@ export function reviewLesson(lesson: Lesson, now: Date, context: ReviewContext =
   if (lesson.recurrence.eventCount < Math.max(lesson.evidence.length, seen.size)) reject('inconsistent-event-count');
   if (lesson.evidence.some((ref) => ref.seq === undefined)) hold('missing-event-coordinates');
   const providers = new Set(lesson.scope.agentClis);
-  if (providers.size === 0 || [...providers].some((provider) => !SUPPORTED_PROVIDERS.has(provider))) {
+  if (providers.size === 0 || [...providers].some((provider) => !KNOWN_AGENT_CLIS.has(provider))) {
     reject('invalid-provider-scope');
   }
   if (providers.size !== lesson.scope.agentClis.length || lesson.scope.universal !== (providers.size >= 2)) {

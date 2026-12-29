@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { projectIdForTrace } from './scope.js';
 import type {
   SessionTrace,
@@ -119,7 +120,7 @@ export function detectEditLoop(input: DetectorInput): LessonCandidate[] {
         seqs.push(e.seq);
       }
     }
-    const base = baseName(loop.path);
+    const base = path.win32.basename(loop.path);
     return makeCandidate(input, {
       detectorId: 'edit-loop',
       dims: { file: base },
@@ -462,9 +463,3 @@ function makeCandidate(
   };
 }
 
-
-// Trace paths use their source platform's separator.
-function baseName(p: string): string {
-  const parts = p.split(/[\\/]/);
-  return parts[parts.length - 1] || p;
-}

@@ -1,8 +1,10 @@
+import path from 'node:path';
 import type { IngestStorage } from './storage.js';
 import type {
   RunDigest, SessionTrace, SessionEvent, ErrorClass, SessionOutcome,
 } from './session-trace.js';
 import { matchFingerprint } from './replay.js';
+import { truncate } from './format.js';
 
 // Actionable Replay — read-only remedy suggestions (the learning layer's first slice).
 //
@@ -44,9 +46,7 @@ export interface RemedyCitation {
 // either Class B (agent guidance; see `aladeen lessons --apply`) or simply not yet curated.
 // `remedy --apply` runs ONLY rules whose tier resolves to known-fix AND that carry a `fix`.
 export interface RemedyFix {
-  // Behaviour selector. v1: 'install-deps' = detect the target repo's package manager and run its
-  // install inside an isolated worktree. New kinds are added as the playbook grows (Class A only).
-  kind: 'install-deps';
+  // install dependencies inside an isolated worktree.
   summary: string;   // one line: what running this actually does
   note: string;      // honest pre-flight note (isolation + consent), shown before execution
 }
@@ -130,7 +130,6 @@ export const REMEDY_RULES: readonly RemedyRule[] = [
     // project's install) are environment-state, not agent steering, so apply.ts can repair it in
     // an isolated worktree and hand back the diff. This is the canonical playbook entry.
     fix: {
-      kind: 'install-deps',
       summary: "Install dependencies in an isolated worktree (`git worktree add` does not copy node_modules).",
       note: 'Runs your project\'s package-manager install in a throwaway worktree, then shows the diff. '
         + 'Your working tree is never touched; nothing is merged without you.',
@@ -151,7 +150,6 @@ export const REMEDY_RULES: readonly RemedyRule[] = [
     // The executor only acts when the target is a node project (package.json present), so a system-
     // binary miss in a non-node repo is reported not-applicable rather than mis-repaired.
     fix: {
-      kind: 'install-deps',
       summary: 'Install dependencies so project-local CLIs resolve (populates node_modules/.bin).',
       note: 'Runs your project\'s package-manager install in a throwaway worktree, then shows the diff. '
         + 'Only helps if the missing command is a project-local tool; your working tree is never touched.',
@@ -177,9 +175,6 @@ export const REMEDY_RULES: readonly RemedyRule[] = [
     citations: [
       { file: 'src/blueprints/implement-feature.ts', lines: '64', what: 'maxTotalRetries: 5 caps total retries across the loop' },
       { file: 'src/blueprints/implement-feature.ts', lines: '157', what: 'fix-lint node maxRetries: 1' },
-      // The verifier exposes a --fix pass but implement-feature runs raw `tsc --noEmit`, not
-      // LintVerifier. Cite as available capability, NOT as the fix that ran.
-      { file: 'src/engine/verifiers/lint.ts', lines: '24-34', what: 'LintVerifier autoFix/--fix capability (available; not wired into implement-feature)' },
     ],
   },
 ];
@@ -229,11 +224,6 @@ function setIntersect(a: ErrorClass[], b: ErrorClass[]): ErrorClass[] {
   return a.filter((x) => bs.has(x));
 }
 
-function basename(p: string): string {
-  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-  return i >= 0 ? p.slice(i + 1) : p;
-}
-
 // Rank: errorClass-set overlap DESC, then a DETERMINISTIC id tiebreak. RunDigest has no startedAt
 // and sessionIds are random — the tiebreak is deterministic but NOT chronological (never call it
 // recency).
@@ -266,7 +256,7 @@ export async function suggestRemedy(
   const nFailed = failingDigests.length;
   const coverageNote = buildCoverageNote(allDigests);
 
-  const failingBasenames = new Set(sample.filesChanged.map(basename));
+  const failingBasenames = new Set(sample.filesChanged.map((p) => path.win32.basename(p)));
 
   // TIER A: RULE-BASED known-fix. Fires only on a real failure bucket carrying the keyed class
   // AND passing the rule's extraGate (loop evidence for lint_loop).
@@ -340,7 +330,7 @@ function toResolvedSibling(
 ): ResolvedSibling {
   const sharedErrorClasses = setIntersect(nonzeroErrorClasses(d), failingClasses);
   const sharedTools = Object.keys(d.toolUsage);
-  const sharedFiles = d.filesChanged.map(basename).filter((b) => failingBasenames.has(b));
+  const sharedFiles = d.filesChanged.map((p) => path.win32.basename(p)).filter((b) => failingBasenames.has(b));
 
   let changeShaped: ChangeShapedFile[] = [];
   let ask: string | undefined;
@@ -472,6 +462,3 @@ function buildRemedyMarkdown(a: FinalizeArgs, guardrail: string): string {
   return L.join('\n');
 }
 
-function truncate(s: string, max: number): string {
-  return s.length <= max ? s : s.slice(0, max - 1) + '…';
-}

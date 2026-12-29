@@ -61,10 +61,10 @@ function mockDeps(over: { plan?: InstallPlan | null; installExit?: number; workt
 // --- registry / gate --------------------------------------------------------
 
 describe('runnable-fix registry', () => {
-  it('deps-family rules carry an install-deps fix; lint_loop (Class B) does not', () => {
+  it('deps-family rules carry install-deps fix metadata; lint_loop (Class B) does not', () => {
     const byId = (id: string) => REMEDY_RULES.find((r) => r.id === id)!;
-    expect(byId('worktree_collision').fix?.kind).toBe('install-deps');
-    expect(byId('binary_not_found').fix?.kind).toBe('install-deps');
+    expect(byId('worktree_collision').fix?.summary).toContain('dependencies');
+    expect(byId('binary_not_found').fix?.summary).toContain('dependencies');
     expect(byId('lint_loop').fix).toBeUndefined();
   });
   it('runnableFix unwraps a known-fix-with-fix, returns null otherwise', async () => {

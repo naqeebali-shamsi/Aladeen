@@ -1,4 +1,5 @@
 import { computeDigest } from './digest.js';
+import { computeFacts } from '../intel/facts.js';
 import { IngestStorage } from './storage.js';
 import type { SessionTrace } from './session-trace.js';
 
@@ -30,7 +31,7 @@ export interface IngestPipelineOptions<T> {
   targets: ReadonlyArray<T>;
   // Per-target ingest call. Wraps whatever ingestFile/ingestSession
   // signature the underlying ingester exposes.
-  ingestOne(target: T): Promise<IngestResult>;
+  ingestOne(target: T): Promise<IngestResult | null>;
   // Stable identifier shown in the per-target log line and in error
   // messages. Receives the optional result so callers can prefer
   // result.trace.sessionId when the trace is available.
@@ -56,6 +57,7 @@ export interface IngestPipelineSummary {
   total: number;
   ok: number;
   warn: number;
+  skipped: number;
   errors: Array<{ id: string; error: string }>;
 }
 
@@ -71,17 +73,22 @@ export async function runIngestPipeline<T>(opts: IngestPipelineOptions<T>): Prom
 
   let ok = 0;
   let warnCount = 0;
+  let skipped = 0;
   const errors: IngestPipelineSummary['errors'] = [];
 
   for (const target of opts.targets) {
-    let result: IngestResult | undefined;
     let id = opts.displayId(target);
     try {
-      result = await opts.ingestOne(target);
+      const result = await opts.ingestOne(target);
+      if (result === null) {
+        skipped += 1;
+        continue;
+      }
       id = opts.displayId(target, result);
       const digest = computeDigest(result.trace);
       await opts.storage.writeTrace(result.trace);
       await opts.storage.writeDigest(digest);
+      await opts.storage.writeFacts(computeFacts(result.trace));
       ok += 1;
       warnCount += result.warnings.length;
       if (!opts.quiet) {
@@ -98,8 +105,8 @@ export async function runIngestPipeline<T>(opts: IngestPipelineOptions<T>): Prom
     }
   }
 
-  log(`\nIngested ${ok}/${opts.targets.length} ${itemLabel}(s). Warnings: ${warnCount}.`);
+  log(`\nIngested ${ok}/${opts.targets.length} ${itemLabel}(s). Warnings: ${warnCount}.${skipped > 0 ? ` Skipped: ${skipped}.` : ''}`);
   log(`Run \`aladeen report\` to see failure patterns.`);
 
-  return { total: opts.targets.length, ok, warn: warnCount, errors };
+  return { total: opts.targets.length, ok, warn: warnCount, skipped, errors };
 }

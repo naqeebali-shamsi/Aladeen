@@ -77,9 +77,16 @@ describe('selectLessonsForActuation', () => {
       unsupported, weak, makeLesson(), makeLesson({ status: 'actuated' }),
     ])).toHaveLength(2);
   });
-  it('ranks approved lessons by retention and respects rule budget', () => {
-    const lessons = [makeLesson({ retention: 0.4 }), makeLesson({ retention: 0.9 }), makeLesson({ retention: 0.5 })];
-    expect(selectLessonsForActuation(lessons, { maxRules: 2, maxChars: 10_000 }).map((l) => l.decay.retention)).toEqual([0.9, 0.5]);
+  it('ranks approved lessons by distinct sessions and respects rule budget', () => {
+    const lessons = [makeLesson({ retention: 0.9 }), makeLesson({ retention: 0.4 }), makeLesson({ retention: 0.5 })];
+    for (const [index, lesson] of lessons.entries()) {
+      lesson.seenSessionIds = Array.from({ length: index + 2 }, (_, i) => `s${i + 1}`);
+      lesson.evidence = lesson.seenSessionIds.map((sessionId) => ({ sessionId, seq: 0 }));
+      lesson.recurrence.sessionCount = lesson.seenSessionIds.length;
+      lesson.recurrence.eventCount = lesson.evidence.length;
+    }
+    expect(selectLessonsForActuation(lessons, { maxRules: 2, maxChars: 10_000 }).map((l) => l.id))
+      .toEqual([lessons[2].id, lessons[1].id]);
   });
   it('respects the character budget', () => {
     const lessons = [makeLesson(), makeLesson({ retention: 0.8 })];

@@ -38,3 +38,13 @@ graphify-out/.graphify_chunk_*.json
 /BLUEPRINT_DESIGN.md
 /GROUND_RULES.md
 /CHANGELOG.md
+
+# Local Netlify folder
+.netlify
+
+# npm pack output
+*.tgz
+
+# Third-party skills — installed from skills-lock.json, not vendored
+.claude/skills/higgsfield-*
+.agents/

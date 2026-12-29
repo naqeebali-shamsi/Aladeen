@@ -1,7 +1,8 @@
 import type { IngestStorage } from '../observability/storage.js';
 import { computeDigest } from '../observability/digest.js';
 import { runDetectors } from './detectors.js';
-import { projectIdForPath, projectIdForTrace } from './scope.js';
+import { projectIdForTrace } from './scope.js';
+import { ProjectResolver } from '../observability/project-identity.js';
 import type { ReviewContext, ReviewEvidence } from './review.js';
 
 // Rebuild detector evidence from stored traces, not lesson claims or stale
@@ -28,5 +29,5 @@ export async function loadReviewContext(storage: IngestStorage, targetRoot: stri
       candidateEvidence,
     });
   }
-  return { projectId: projectIdForPath(targetRoot), evidence };
+  return { projectId: new ProjectResolver().resolve(targetRoot)?.projectId, evidence };
 }

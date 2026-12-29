@@ -23,33 +23,6 @@ export interface RunTelemetrySink {
   emit(event: TelemetryEvent): Promise<void>;
 }
 
-/**
- * Langfuse-compatible trace interface.
- * Concrete adapters can map these calls to Langfuse SDK or local stores.
- */
-export interface TraceAdapter {
-  recordTrace(params: {
-    traceId: string;
-    name: string;
-    input?: unknown;
-    output?: unknown;
-    metadata?: Record<string, unknown>;
-  }): Promise<void>;
-  recordSpan(params: {
-    traceId: string;
-    spanId: string;
-    name: string;
-    input?: unknown;
-    output?: unknown;
-    metadata?: Record<string, unknown>;
-  }): Promise<void>;
-  recordScore(params: {
-    traceId: string;
-    name: string;
-    value: number;
-    comment?: string;
-  }): Promise<void>;
-}
 
 export class NoopTelemetrySink implements RunTelemetrySink {
   async emit(): Promise<void> {
@@ -57,11 +30,6 @@ export class NoopTelemetrySink implements RunTelemetrySink {
   }
 }
 
-export class NoopTraceAdapter implements TraceAdapter {
-  async recordTrace(): Promise<void> {}
-  async recordSpan(): Promise<void> {}
-  async recordScore(): Promise<void> {}
-}
 
 export function nodeResultPayload(result: NodeResult): Record<string, unknown> {
   return {

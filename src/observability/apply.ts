@@ -85,10 +85,7 @@ export async function applyRemedy(
     return notRunnable(result, reason);
   }
   const { rule, fix } = match;
-
-  if (fix.kind !== 'install-deps') {
-    return notRunnable(result, `Fix kind '${fix.kind}' has no executor yet (apply.ts knows: install-deps).`);
-  }
+  const fixKind = 'install-deps';
 
   const taskId = opts.taskId
     ?? `remedy-${rule.id}-${sanitizeId(result.fingerprint).slice(0, 12) || 'fp'}-${nowSuffix()}`;
@@ -102,17 +99,17 @@ export async function applyRemedy(
     const reason = `Could not create an isolated worktree (${describeErr(err)}). The target must be a clean git repo.`;
     const md = [
       `# Apply ${result.fingerprint}`, '',
-      `**Not applied** (${rule.id} · ${fix.kind}) — ${reason}`, '',
+      `**Not applied** (${rule.id} · ${fixKind}) — ${reason}`, '',
       '_No worktree was created; your working tree was never touched._', '',
     ].join('\n');
-    return { runnable: true, applied: false, reason, fixId: rule.id, fixKind: fix.kind, worktreeKept: false, markdown: md };
+    return { runnable: true, applied: false, reason, fixId: rule.id, fixKind, worktreeKept: false, markdown: md };
   }
 
   let kept = false;
   try {
     const plan = await deps.detectInstall(worktree.path);
     if (!plan) {
-      return finalizeNotApplied(result, rule.id, fix.kind, worktree.path,
+      return finalizeNotApplied(result, rule.id, fixKind, worktree.path,
         'No package.json in the target repo — the install-deps fix does not apply here.');
     }
 
@@ -122,7 +119,7 @@ export async function applyRemedy(
     kept = !!opts.keepWorktree;
 
     return finalizeApplied({
-      result, fixId: rule.id, fixKind: fix.kind, fixSummary: fix.summary, note: fix.note,
+      result, fixId: rule.id, fixKind, fixSummary: fix.summary, note: fix.note,
       command: cmdLine, manager: plan.manager, cmd, changes,
       worktreePath: worktree.path, kept,
     });

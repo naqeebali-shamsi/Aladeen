@@ -1,7 +1,7 @@
 {
   "name": "aladeen",
   "version": "0.7.0",
-  "description": "Observability + learning layer for agent CLIs (Claude Code, opencode, Codex, OpenClaw). Ingests session logs, classifies failures, mines recurring lessons, ranks them by a forgetting curve, writes the top corroborated guardrails into AGENTS.md, and measures whether they cut recurrence.",
+  "description": "Learn locally from AI coding sessions across tools, pick up work in another tool, and see what works for you.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -13,7 +13,8 @@
     "README.md",
     "LICENSE",
     "ROADMAP.md",
-    "docs/releases/0.7.0.md"
+    "docs/guide.md",
+    "docs/releases"
   ],
   "engines": {
     "node": ">=20"
@@ -33,6 +34,12 @@
     "opencode",
     "codex",
     "openclaw",
+    "cursor",
+    "gemini-cli",
+    "chatgpt",
+    "mcp",
+    "handoff",
+    "omp",
     "agent",
     "agentic",
     "observability",
@@ -52,7 +59,6 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@types/cross-spawn": "^6.0.6",
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
     "cross-spawn": "^7.0.6",
@@ -65,6 +71,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^20.14.2",
     "@types/react": "^19.2.14",
     "eslint": "^9.39.2",
