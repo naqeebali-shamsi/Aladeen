@@ -1,0 +1,13 @@
+{
+  "name": "aladeen-demo-testreel",
+  "private": true,
+  "description": "TestReel (Playwright) recording of the Aladeen dashboard for the product demo",
+  "scripts": {
+    "dry-run": "testreel dashboard.json --dry-run",
+    "record": "testreel dashboard.json --format mp4 --output ./testreel-output --clean"
+  },
+  "dependencies": {
+    "playwright": "^1.60.0",
+    "testreel": "^0.2.0"
+  }
+}

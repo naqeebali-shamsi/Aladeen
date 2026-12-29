@@ -1,0 +1,10 @@
+node_modules/
+.remotion/
+out/
+demo-render.mp4
+poster.png
+*.log
+# Placeholder/recording artifacts (the real dashboard.mp4 is dropped in by the
+# orchestrator; the poster + placeholder are regenerable from the live dashboard).
+public/dashboard-placeholder.webm
+.placeholder-rec/

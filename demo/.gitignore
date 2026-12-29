@@ -1,0 +1,40 @@
+node_modules/
+**/node_modules/
+testreel-output/
+testreel/testreel-output/
+remotion/.remotion/
+out/
+*.log
+
+# Heavy/regenerable binaries + TestReel run-output scratch — re-record with `npm run record`,
+# re-render with `remotion render`. remotion/public/dashboard-poster.png IS committed so a fresh
+# clone still renders (poster fallback). Only dashboard.json (the recording def) is tracked.
+testreel/*.mp4
+testreel/*.webm
+testreel/*.png
+testreel/frames/
+testreel/.placeholder-rec/
+testreel/output.json
+testreel/debug-filter.txt
+remotion/public/*.mp4
+remotion/public/*.webm
+remotion/public/audio/
+
+# Local-only capture/reference (contains real project names + absolute paths — keep out of the
+# public repo). The terminal-scene text is transcribed verbatim into the Remotion scenes already.
+data/
+
+# Launch assets — deploy-time video + heavy/regenerable media + QA scratch (small gif + poster JPGs ARE committed)
+landing/*.mp4
+launch/assets/vert-*.jpg
+launch/assets/*.webp
+launch/assets/webp-qa.*
+
+# Third-party / reference audio and local mixes — licences differ, never publish
+_sfx-src/
+sfx-audition*.wav
+
+# Local renders and full-size art (kept on disk only)
+_launch-extra-assets/
+launch/*.mp4
+launch/assets/manga/out/
