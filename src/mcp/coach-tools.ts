@@ -28,6 +28,8 @@ export function registerCoachTools(server: McpServer, deps: {
 
   server.registerTool('coach_tip', {
     title: 'Get a coaching tip',
+    // Records which day a tip was shown while an experiment runs.
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description: 'Pass the tip on to the user in one sentence when available; do not nag.',
     inputSchema: { project_path: z.string().optional() },
   }, async (input) => {
@@ -49,6 +51,7 @@ export function registerCoachTools(server: McpServer, deps: {
 
   server.registerTool('coach_report', {
     title: 'Review coaching habits',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Summarize the user\'s sessions across ALL their projects as counts only, without request text.',
     inputSchema: {},
   }, async () => {
@@ -59,6 +62,7 @@ export function registerCoachTools(server: McpServer, deps: {
 
   server.registerTool('suggest_setup', {
     title: 'Suggest a setup',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Summarize the user\'s sessions across ALL their projects as counts only, and compare setups with community recommendations.',
     inputSchema: { task_type: z.enum(TASK_TYPES).optional() },
   }, async (input) => {
@@ -72,6 +76,7 @@ export function registerCoachTools(server: McpServer, deps: {
 
   server.registerTool('project_threads', {
     title: 'Review project work threads',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Show recent work threads across tools without request text.',
     inputSchema: { project_path: z.string().optional(), limit: z.number().int().positive().max(200).optional() },
   }, async (input) => {

@@ -2,6 +2,19 @@
 
 Run commands from the project you are working on. Many accept `--repo-root <path>` to select another repository. Imported sessions live in one private store, `~/.aladeen`; lessons stay in each repository. Intelligence commands also accept `--json`; use `aladeen <command> --help` for the complete options and current defaults.
 
+## Connect your tools
+
+| Command | Purpose and options |
+| --- | --- |
+| `aladeen connect [tools...]` | Add Aladeen to every supported tool it finds, or only to the ones you name: `codex`, `omp`, `claude-code`, `claude-desktop`, or `claude` for both Claude apps. It lists each change and asks first; `--yes` skips the question. |
+| `aladeen disconnect [tools...]` | Remove it again. |
+
+`connect` adds one `aladeen` entry to each tool's settings and changes nothing else in the file. It keeps a copy of the previous version next to it, ending in `.aladeen-backup`, until you disconnect. If a file is damaged or written in a way it cannot edit safely, it skips that tool and says so. Your instruction files, such as `CLAUDE.md` and `AGENTS.md`, are not touched.
+
+Restart each tool afterwards. When it starts, it also runs `aladeen sync` in the background. Run `connect` again after moving or reinstalling Node.js or Aladeen, because the entry names both by their full path.
+
+The server asks the tool to load the last handoff when you start work in a project and to save one when work pauses. The AI model decides whether to follow that, so ask for a handoff yourself when it matters. Without a saved handoff, the next tool gets a short draft taken from the session logs. Claude Desktop chats have no project folder, so name the folder there.
+
 ## Import and project matching
 
 | Command | Purpose and options |
@@ -88,7 +101,7 @@ Daemon maintenance may update managed guidance unless configured not to. The blu
 
 ## MCP setup
 
-Install Aladeen first and ensure `aladeen-mcp` is on the client's PATH. In Claude Code, add this to the project root's `.mcp.json`:
+`aladeen connect` does this for Codex, OMP, Claude Code and Claude Desktop. For another client, or to share the setup with a project, install Aladeen and ensure `aladeen-mcp` is on the client's PATH. Add `--sync` to its arguments to update your session history whenever it starts. For a Claude Code project, add this to `.mcp.json` in the project root:
 
 ```json
 {
@@ -99,13 +112,6 @@ Install Aladeen first and ensure `aladeen-mcp` is on the client's PATH. In Claud
     }
   }
 }
-```
-
-For Codex CLI or the Codex desktop app, add to `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.aladeen]
-command = "aladeen-mcp"
 ```
 
 Desktop clients can start the server outside your project. Supply `project_path` to project-specific tools when needed; use the same physical project across tools. A ChatGPT desktop client that supports local stdio MCP can use the command `aladeen-mcp` in its local-server settings. The ChatGPT website requires a remote MCP server; Aladeen does not provide one.

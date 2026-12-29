@@ -37,7 +37,7 @@ async function fixture(mode: 'empty' | 'failed' | 'draft' = 'empty') {
       return makeFacts();
     }
   }
-  registerHandoffTools(server, { storage: new TestStorage(root), repoRoot: 'first', store: new HandoffStore(root), resolver: new TestResolver({ homeDir: root }), now: () => new Date('2026-06-01T00:00:00Z') });
+  registerHandoffTools(server, { storage: new TestStorage(root), repoRoot: 'first', store: new HandoffStore(root), resolver: new TestResolver({ homeDir: root }), now: () => new Date('2026-07-01T00:00:00Z') });
   return handlers;
 }
 

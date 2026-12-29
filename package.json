@@ -1,6 +1,6 @@
 {
   "name": "aladeen",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Learn locally from AI coding sessions across tools, pick up work in another tool, and see what works for you.",
   "type": "module",
   "main": "dist/index.js",
@@ -61,7 +61,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "ink": "^6.8.0",
     "react": "^19.2.4",
     "zod": "^4.6.7"

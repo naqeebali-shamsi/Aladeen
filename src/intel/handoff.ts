@@ -97,9 +97,14 @@ export class HandoffStore {
   }
 }
 
-export function draftFromFacts(projectId: string, facts: SessionFacts[]): HandoffDraft | null {
-  const recent = facts.filter((fact) => fact.projectId === projectId && fact.initiator === 'human' && !fact.parentSessionId)
-    .sort((a, b) => (b.startedMs ?? -Infinity) - (a.startedMs ?? -Infinity) || b.sessionId.localeCompare(a.sessionId))[0];
+// A session this young is the one asking to resume; it has nothing to hand over.
+const JUST_STARTED_MS = 2 * 60 * 1000;
+
+export function draftFromFacts(projectId: string, facts: SessionFacts[], now: Date = new Date()): HandoffDraft | null {
+  const lastActive = (fact: SessionFacts): number => fact.endedMs ?? fact.startedMs ?? -Infinity;
+  const recent = facts.filter((fact) => fact.projectId === projectId && fact.initiator === 'human' && !fact.parentSessionId
+    && (fact.startedMs === null || now.getTime() - fact.startedMs >= JUST_STARTED_MS))
+    .sort((a, b) => lastActive(b) - lastActive(a) || b.sessionId.localeCompare(a.sessionId))[0];
   if (!recent) return null;
   const when = recent.endedMs ?? recent.startedMs;
   return {

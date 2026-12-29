@@ -12,8 +12,9 @@ import { bucketFailures } from './engine/failure-buckets.js';
 import { configExists, loadSecretsIntoEnv } from './config/index.js';
 import { z } from 'zod';
 import { createSources, SOURCE_NAMES, type SourceName } from './observability/sources.js';
-import { runSync } from './observability/sync.js';
+import { runSync, SyncBusyError } from './observability/sync.js';
 import { registerIntelCommands } from './cli/intel-commands.js';
+import { registerConnectCommands } from './cli/connect-command.js';
 import { IngestStorage, openStorage, userStorage } from './observability/storage.js';
 import { applyProjectLinks, ProjectLinkStore } from './observability/project-links.js';
 import { ProjectResolver } from './observability/project-identity.js';
@@ -347,7 +348,12 @@ program
       repoRoot: opts.repoRoot, storage: userStorage(), adopt: opts.adopt,
       sources: opts.source as SourceName[] | undefined, force: opts.force,
       includeSubagents: opts.includeSubagents, log: opts.quiet ? undefined : line => console.error(line),
+    }).catch((error: unknown) => {
+      if (!(error instanceof SyncBusyError)) throw error;
+      console.error(`${error.message} Try again when it finishes.`);
+      process.exitCode = 1;
     });
+    if (!summary) return;
     console.log('Source           Found  Imported  Unchanged  Empty  Failed  Status');
     for (const s of summary.sources) {
       console.log(`${s.source.padEnd(17)}${String(s.found).padStart(5)}${String(s.imported).padStart(10)}${String(s.unchanged).padStart(11)}${String(s.empty).padStart(7)}${String(s.failed).padStart(8)}  ${s.notInstalled ? 'not installed' : s.message ?? ''}`);
@@ -673,6 +679,7 @@ program
   });
 
 registerIntelCommands(program);
+registerConnectCommands(program);
 
 program
   .command('tui', { isDefault: true })

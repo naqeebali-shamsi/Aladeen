@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promise
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runSync } from './sync.js';
+import { runSync, SyncBusyError } from './sync.js';
 import { IngestStorage } from './storage.js';
 import { ProjectLinkStore } from './project-links.js';
 import { createSources } from './sources.js';
@@ -17,6 +17,23 @@ async function session(file: string, text: string) {
 }
 
 describe('runSync', () => {
+  it('refuses to overlap a running sync, but recovers from one that died', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'sync-'));
+    try {
+      const storage = new IngestStorage(root);
+      const opts = { repoRoot: root, storage, homeDir: root, env: {}, sources: ['gemini'] as const };
+      await storage.ensureDirs();
+      const lock = path.join(root, '.aladeen', 'ingested', 'sync.lock');
+      await writeFile(lock, String(process.pid));
+      await expect(runSync(opts)).rejects.toBeInstanceOf(SyncBusyError);
+      expect(await readFile(lock, 'utf8')).toBe(String(process.pid));
+      await writeFile(lock, '2147483646');
+      await runSync(opts);
+      await expect(readFile(lock, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      const both = await Promise.allSettled([runSync(opts), runSync(opts)]);
+      expect(both.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it('skips unchanged files, reimports changes and old scrubber versions, and honors force', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'sync-'));
     try {

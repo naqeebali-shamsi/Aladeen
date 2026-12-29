@@ -42,7 +42,16 @@ export interface BuildServerOptions {
   lessonStore?: LessonStore;
   homeDir?: string;
   resolver?: ProjectResolver;
+  // Settles when a sync started alongside the server has finished.
+  sync?: Promise<void>;
 }
+
+const INSTRUCTIONS = [
+  'Aladeen carries work between AI tools, so the user can stop in one and continue in another.',
+  'When you start work in a project, first call resume_project once, with project_path set to the project folder. Tell the user in one line what you are picking up, then do what they asked; their request always comes first. Skip this for questions that are not about a project, and in subagents.',
+  'Call save_handoff without being asked when a piece of work is finished or paused, when the user says they are stopping or switching tools, or when a usage or context limit is near.',
+  'Also at the start, call coach_tip once, and query_lessons before a larger change. Other tools explain past failures and compare setups.',
+].join(' ');
 
 export function buildServer(opts: BuildServerOptions = {}): McpServer {
   const repoRoot = opts.repoRoot ?? process.cwd();
@@ -58,7 +67,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
         tools: {},
         resources: {},
       },
-      instructions: 'At the start of work call resume_project, coach_tip, and query_lessons. Before switching tools or hitting a limit call save_handoff. Other tools provide failure analysis, coaching, and setup advice.',
+      instructions: INSTRUCTIONS,
     },
   );
 
@@ -67,6 +76,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     'query_failure_patterns',
     {
       title: 'Query failure patterns',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       description:
         'Returns the same failure-pattern report the `aladeen report` CLI produces. ' +
         'Shows outcome distribution, fingerprint buckets, edit-loop hotspots, tool ' +
@@ -100,6 +110,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     'replay_fingerprint',
     {
       title: 'Replay a failure-pattern fingerprint',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       description:
         'Drill into every session matching a patternFingerprint (prefix match ' +
         'accepted when unambiguous). Returns a markdown report covering cross-session ' +
@@ -133,6 +144,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     'suggest_remedy',
     {
       title: 'Suggest a remedy for a failure-pattern fingerprint',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       description:
         'Returns a read-only remedy suggestion for a failing pattern: a known-fix pointer when the ' +
         "shape is a solved bug in this repo's own engine, otherwise the prior sessions that hit " +
@@ -192,6 +204,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     'query_lessons',
     {
       title: 'Query learned lessons',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       description:
         'Returns the decay-ranked lessons Aladeen has mined from this project\'s agent ' +
         'session logs — recurring failure shapes (repeated tool failures, edit loops, ' +
@@ -242,6 +255,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     'suggest_loops',
     {
       title: 'Suggest loop automations from recurring work',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       description:
         "Infers which recurring workflows in the user's session history could become a Claude Code " +
         'automation — a /loop (self-paced iterate-until-done or a fixed-interval poll), a /schedule ' +
@@ -346,7 +360,7 @@ export function buildServer(opts: BuildServerOptions = {}): McpServer {
     },
   );
 
-  registerHandoffTools(server, { storage, repoRoot, resolver, store: new HandoffStore(opts.homeDir) });
+  registerHandoffTools(server, { storage, repoRoot, resolver, store: new HandoffStore(opts.homeDir), sync: opts.sync });
   registerCoachTools(server, {
     storage, repoRoot, resolver,
     experiments: new ExperimentStore(opts.homeDir),

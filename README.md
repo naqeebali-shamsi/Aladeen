@@ -16,19 +16,25 @@ The opencode importer also needs `sqlite3` on your PATH. Interactive features an
 
 ## Quick start
 
-1. Import installed tools' sessions:
+1. Connect your tools. This shows every change before making it, and `aladeen disconnect` undoes it:
+
+   ```sh
+   aladeen connect
+   ```
+
+   Works with Codex, OMP, Claude Code and Claude Desktop. Restart them afterwards. From then on you can stop in one tool, open another in the same project and say "continue where I left off". For other tools, see [MCP setup](docs/guide.md#mcp-setup).
+
+2. Import the sessions you already have:
 
    ```sh
    aladeen sync
    ```
 
-2. See your working habits and the strength of the evidence:
+3. See your working habits and the strength of the evidence:
 
    ```sh
    aladeen coach
    ```
-
-3. Connect the local MCP server in your tools using the `aladeen-mcp` stdio command. Ask your current tool to call `save_handoff` before switching, then ask the next tool to call `resume_project`. See [MCP setup](docs/guide.md#mcp-setup) for configuration and project-path guidance.
 
 ## Supported sources
 
@@ -51,7 +57,8 @@ Aladeen can also ingest its own blueprint runs. Formats change, and not every so
 
 | Purpose | Commands |
 | --- | --- |
-| Import and connect projects | `sync`, `ingest`, `link` |
+| Connect your tools | `connect`, `disconnect` |
+| Import sessions and match projects | `sync`, `ingest`, `link` |
 | Habits and workflows | `coach`, `workflow`, `setups`, `owners`, `switches`, `threads` |
 | Continue work across tools | `handoff`, plus MCP `save_handoff` and `resume_project` |
 | Investigate recurring failures | `report`, `replay`, `remedy`, `loops` |
@@ -67,7 +74,7 @@ See the [guide](docs/guide.md) for the full command reference, MCP tools, eviden
 
 ## Privacy and storage
 
-Learning and analysis run locally and contain no network code. The MCP server uses local stdio; the dashboard binds to localhost. This does not mean every feature is offline: for example, an explicit repair experiment can run package-manager commands, and blueprint providers may use networks.
+Learning and analysis run locally and contain no network code. When a connected tool reads a handoff or report, that text becomes part of its chat and goes to its AI provider. The MCP server uses local stdio; the dashboard binds to localhost. This does not mean every feature is offline: for example, an explicit repair experiment can run package-manager commands, and blueprint providers may use networks.
 
 During import, recognized secret patterns and secret-named fields are redacted, home-directory prefixes are shortened, and tool output is truncated. Redaction is **not a guarantee**: unknown secrets, personal information, project names, paths and other sensitive content can remain. Original source logs are not changed. Handoffs and other manually supplied content can contain sensitive information; inspect data before sharing it.
 

@@ -97,4 +97,14 @@ describe('handoffs', () => {
     expect(formatResume([saved], newer)).toContain('Hit a limit: yes');
     expect(draftFromFacts('missing', facts)).toBeNull();
   });
+
+  it('drafts from the session active most recently, not the one that is asking', () => {
+    const minute = 60_000;
+    const facts = [
+      makeFacts({ sessionId: 'long', app: 'omp', startedMs: T0, endedMs: T0 + 50 * minute }),
+      makeFacts({ sessionId: 'short', app: 'cursor', startedMs: T0 + 10 * minute, endedMs: T0 + 20 * minute }),
+      makeFacts({ sessionId: 'asking', app: 'codex-cli', startedMs: T0 + 59 * minute, endedMs: T0 + 60 * minute }),
+    ];
+    expect(draftFromFacts(PROJECT_A, facts, new Date(T0 + 60 * minute))?.app).toBe('omp');
+  });
 });

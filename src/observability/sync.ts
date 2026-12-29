@@ -19,7 +19,44 @@ export interface SyncSourceSummary { source: SourceName; sourcePath: string; fou
 export interface SyncSummary { sources: SyncSourceSummary[]; relinked: number; adopted: number }
 export interface SyncOptions { repoRoot: string; storage: IngestStorage; sources?: readonly SourceName[]; force?: boolean; includeSubagents?: boolean; log?: (line: string) => void; homeDir?: string; env?: NodeJS.ProcessEnv; paths?: Partial<Record<SourceName, string>>; adopt?: string }
 
+export class SyncBusyError extends Error {
+  constructor() { super('Another sync is already running.'); }
+}
+
+const LOCK_LIMIT_MS = 2 * 60 * 60 * 1000;
+
+function isRunning(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return error instanceof Error && 'code' in error && error.code === 'EPERM'; }
+}
+
+/** Every connected tool can start a sync, and overlapping runs would lose each other's progress. */
+async function lockStore(storage: IngestStorage): Promise<() => Promise<void>> {
+  await storage.ensureDirs();
+  const file = path.join(storage.dataDir, 'ingested', 'sync.lock');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await writeFile(file, String(process.pid), { encoding: 'utf8', flag: 'wx' });
+      return () => unlink(file).catch(() => undefined);
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+    }
+    const [owner, age] = await Promise.all([
+      readFile(file, 'utf8').then(Number, () => 0),
+      stat(file).then((info) => Date.now() - info.mtimeMs, () => Infinity),
+    ]);
+    // An empty file may belong to a process that has only just created it.
+    if (age < LOCK_LIMIT_MS && (owner > 0 ? isRunning(owner) : age < 5000)) break;
+    await unlink(file).catch(() => undefined);
+  }
+  throw new SyncBusyError();
+}
+
 export async function runSync(opts: SyncOptions): Promise<SyncSummary> {
+  const release = await lockStore(opts.storage);
+  try { return await syncStore(opts); } finally { await release(); }
+}
+
+async function syncStore(opts: SyncOptions): Promise<SyncSummary> {
   const file = path.join(opts.storage.dataDir, 'ingested', 'sync-state.json');
   let state: State = {};
   let identity: Record<string, { cwd: string; source: 'cwd' | 'git-history' }> = {};

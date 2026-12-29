@@ -1,27 +1,29 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { globalConfigDir } from '../config/paths.js';
+import { startBackgroundSync } from '../observability/background-sync.js';
 import { buildServer } from './server.js';
 
-// Entry point for the aladeen-mcp bin. Wires the MCP server onto
-// stdio so any host (Claude Code / opencode / Codex / Cursor / etc.)
-// can spawn it via .mcp.json:
+// Entry point for the aladeen-mcp bin: the MCP server on stdio, started by the
+// host tool. `aladeen connect` registers it.
 //
-//   "aladeen": { "command": "aladeen-mcp" }
-//
-// Reads from <cwd>/.aladeen/ingested/ by default. The host's cwd is
-// typically the user's project root, which is exactly where prior
-// `aladeen ingest <source>` invocations wrote their digests.
+//   --sync          also bring the session store up to date in the background
+//   --store <dir>   use this store instead of ~/.aladeen
 
 async function main(): Promise<void> {
-  const server = buildServer({ repoRoot: process.cwd() });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  // The transport keeps the process alive while a host is connected.
-  // No further work to do here — handlers are wired in buildServer().
+  const { values } = parseArgs({ options: { sync: { type: 'boolean' }, store: { type: 'string' } } });
+  if (values.store) process.env.ALADEEN_HOME = values.store;
+  const sync = values.sync
+    ? startBackgroundSync({ cliFile: fileURLToPath(new URL('../cli.js', import.meta.url)), dataDir: globalConfigDir() })
+    : undefined;
+  const server = buildServer({ repoRoot: process.cwd(), sync });
+  await server.connect(new StdioServerTransport());
 }
 
 main().catch((err) => {
-  // MCP servers communicate over stdout JSON-RPC; logs MUST go to stderr.
+  // stdout carries the protocol, so problems go to stderr.
   process.stderr.write(`aladeen-mcp fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
   process.exit(1);
 });
