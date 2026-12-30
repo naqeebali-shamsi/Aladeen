@@ -8,6 +8,10 @@ import { draftFromFacts, formatResume, HandoffSchema, HandoffStore, RESUME_NOTIC
 
 const SYNC_WAIT_MS = 10_000;
 
+// Claude Code hides MCP tools behind a search step unless a tool asks to stay
+// visible. A handoff nobody thinks to look for is never used.
+const ALWAYS_VISIBLE = { 'anthropic/alwaysLoad': true };
+
 /** True once the store is up to date; false when the caller should not wait any longer. */
 async function settled(sync: Promise<void> | undefined): Promise<boolean> {
   if (!sync) return true;
@@ -33,6 +37,7 @@ export function registerHandoffTools(server: McpServer, deps: {
     title: 'Save a project handoff',
     description: 'Save where the work stands so another AI tool can continue it. Use when a piece of work is finished or paused, when the user is about to stop or switch tools, or when a limit is near. Write what the next tool needs: the goal, decisions made, files changed, what failed, and the next step.',
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    _meta: ALWAYS_VISIBLE,
     inputSchema: {
       project_path: z.string().optional(),
       app: HandoffSchema.shape.app,
@@ -59,8 +64,9 @@ export function registerHandoffTools(server: McpServer, deps: {
 
   server.registerTool('resume_project', {
     title: 'Resume a project',
-    description: 'Load where the last session in this project stopped, including work done in another AI tool. Use at the start of work in a project, before asking the user what they were doing.',
+    description: 'Load where the last session in this project stopped, including work done in another AI tool. Call this first when the user says "continue", "resume" or "pick up where I left off", before reading files or asking what they were doing. It returns what was decided, what already failed and the next step, which the files do not show.',
     annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: ALWAYS_VISIBLE,
     inputSchema: { project_path: z.string().optional() },
   }, async (input) => {
     const identity = resolver.resolve(input.project_path ?? deps.repoRoot);

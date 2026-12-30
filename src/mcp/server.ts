@@ -48,7 +48,7 @@ export interface BuildServerOptions {
 
 const INSTRUCTIONS = [
   'Aladeen carries work between AI tools, so the user can stop in one and continue in another.',
-  'When you start work in a project, first call resume_project once, with project_path set to the project folder. Tell the user in one line what you are picking up, then do what they asked; their request always comes first. Skip this for questions that are not about a project, and in subagents.',
+  'When you start work in a project, first call resume_project once, before reading files, with project_path set to the project folder. This matters most when the user only says "continue": the earlier session may have been in another tool, so do it even if you or another memory tool have no record of one. Tell the user in one line what you are picking up, then do what they asked; their request always comes first. Skip this for questions that are not about a project, and in subagents.',
   'Call save_handoff without being asked when a piece of work is finished or paused, when the user says they are stopping or switching tools, or when a usage or context limit is near.',
   'Also at the start, call coach_tip once, and query_lessons before a larger change. Other tools explain past failures and compare setups.',
 ].join(' ');
