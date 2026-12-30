@@ -2,13 +2,13 @@
   "name": "aladeen-demo-remotion",
   "version": "1.0.0",
   "private": true,
-  "description": "Product Hunt demo video for Aladeen — scripted brand + terminal scenes that stitch in the live dashboard clip. Every on-screen number is real, captured from aladeen report/replay/remedy.",
+  "description": "The Aladeen launch video: one real task passed between three AI tools.",
   "type": "module",
   "scripts": {
     "dev": "remotion studio",
     "studio": "remotion studio",
-    "render": "remotion render AladeenDemo demo-render.mp4",
-    "still": "remotion still AladeenDemo poster.png"
+    "audio": "python scripts/build-audio.py",
+    "render": "remotion render HandoffDemo ../out/aladeen-launch.mp4"
   },
   "dependencies": {
     "@remotion/cli": "4.0.474",

@@ -1,0 +1,9 @@
+[
+  { "id": "hook", "text": "You're halfway through a fix, and you hit your limit. So you open another tool. And it asks: what are we working on?" },
+  { "id": "promise", "text": "Aladeen fixes that. Stop in one A.I. coding tool, and carry on in another. One command connects them." },
+  { "id": "codex", "text": "Here's a real one. Prices are off by a cent, in three places. Codex fixes the first. Then it leaves a note: what it decided, what it tried that didn't work, and what comes next." },
+  { "id": "claude", "text": "Now, Claude Code. We don't explain a thing. Just: continue, and stop after the next fix. It reads the note, keeps the rounding that worked, and fixes the second." },
+  { "id": "omp", "text": "Then O.M.P. One word. Continue. Third fix. Every test passes." },
+  { "id": "patterns", "text": "Aladeen also reads the sessions already on your machine, and shows you the failures that keep coming back." },
+  { "id": "close", "text": "It's free, it's open source, and its records stay on your computer. Aladeen. Stop here. Continue there." }
+]

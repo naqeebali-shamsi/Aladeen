@@ -3,951 +3,136 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ALADEEN — Local observability for AI coding agents</title>
-<meta name="description" content="See exactly where your coding agents get stuck. Local observability for Claude Code, Codex, Gemini, and opencode. 100% local. Read-only by default. Free.">
-
-<!-- OG / Twitter card -->
-<meta property="og:title" content="ALADEEN — Local observability for AI coding agents">
-<meta property="og:description" content="See exactly where your coding agents get stuck. 199 sessions · 37 recurring failure patterns · fully local.">
+<title>Aladeen: stop in one AI tool, carry on in another</title>
+<meta name="description" content="Aladeen passes your work between Codex, Claude Code, Claude Desktop and OMP: what was decided, what didn't work and what comes next. Free and open source.">
+<meta property="og:title" content="Stop in one AI tool. Carry on in another.">
+<meta property="og:description" content="Aladeen passes your work between Codex, Claude Code, Claude Desktop and OMP. Free and open source.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://aladeen-launch.netlify.app/">
-<meta property="og:site_name" content="Aladeen">
 <meta property="og:image" content="https://aladeen-launch.netlify.app/og-image.png">
 <meta property="og:image:width" content="1920">
 <meta property="og:image:height" content="1080">
-<meta property="og:image:alt" content="Aladeen — 199 sessions read, 4 agent CLIs, 37 failure patterns; one pattern repeats 21× the same error across 3 projects.">
+<meta property="og:image:alt" content="Stop in one AI tool. Carry on in another. aladeen connect: Codex, Claude Code, Claude Desktop, OMP.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="ALADEEN — Local observability for AI coding agents">
-<meta name="twitter:description" content="See exactly where your coding agents get stuck. 199 sessions · 37 recurring failure patterns · fully local.">
-<meta name="twitter:image" content="https://aladeen-launch.netlify.app/og-image.png">
-
-<!-- Favicons -->
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
-<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<meta name="theme-color" content="#0A0700">
-
-<!-- Google Fonts: Orbitron + IBM Plex Mono -->
+<meta name="theme-color" content="#F7A600">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;700&family=Orbitron:wght@900&display=swap" rel="stylesheet">
 <style>
-/* ── Design tokens (verbatim from src/dashboard/web/theme.css) ─────────── */
-:root {
-  --bg:        #0A0700;
-  --surface:   #15100A;
-  --recess:    #0F0B05;
-  --primary:   #FFB000;
-  --accent:    #FFC838;
-  --dim:       #C77800;
-  --ok:        #33FF66;
-  --warn:      #FFCC66;
-  --danger:    #CC0000;
-  --running:   #54E6F0;
-  --focus:     #54E6F0;
-  --scan-alpha: 0.28;
-  --vignette-alpha: 0.52;
-  --font-display: 'Orbitron', ui-sans-serif, system-ui, sans-serif;
-  --font-mono:    'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
-  --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px;
-  --r-bezel: 22px;
-  --glow-sm: 0 0 1px currentColor;
-  --glow-md: 0 0 1px currentColor, 0 0 4px currentColor;
-  --glow-display: 0 0 2px rgba(255,176,0,0.55), 0 0 18px rgba(255,176,0,0.25);
-}
-
-/* ── Reset + base ───────────────────────────────────────────────────────── */
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-html {
-  background: var(--bg);
-  color: var(--primary);
-  font-family: var(--font-mono);
-  font-size: 15px;
-  line-height: 1.5;
-  font-feature-settings: 'tnum' 1;
-  -webkit-font-smoothing: antialiased;
-  scroll-behavior: smooth;
-}
-
-::selection { background: var(--accent); color: var(--bg); }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-
-/* ── CRT overlay (fixed, non-interactive) ───────────────────────────────── */
-.crt-overlay {
-  position: fixed; inset: 0;
-  pointer-events: none;
-  z-index: 9000;
-  background:
-    repeating-linear-gradient(
-      to bottom,
-      rgba(0,0,0,var(--scan-alpha)) 0px,
-      rgba(0,0,0,var(--scan-alpha)) 1px,
-      transparent 1px,
-      transparent 3px
-    ),
-    radial-gradient(130% 120% at 50% 50%, transparent 55%, rgba(0,0,0,var(--vignette-alpha)) 100%);
-  mix-blend-mode: multiply;
-}
-
-/* ── Outer bezel ────────────────────────────────────────────────────────── */
-.bezel {
-  position: relative;
-  max-width: 1100px;
-  margin: 0 auto;
-  padding: var(--sp-5);
-}
-
-/* ── Corner-bracket panel ───────────────────────────────────────────────── */
-.panel {
-  position: relative;
-  background: var(--surface);
-  border: 1px solid rgba(255,176,0,0.16);
-  padding: var(--sp-5);
-}
-.panel::before, .panel::after, .panel .br-bl, .panel .br-br {
-  content: ''; position: absolute; width: 10px; height: 10px;
-  border-color: var(--dim); border-style: solid; border-width: 0;
-}
-.panel::before { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
-.panel::after  { top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px; }
-.panel .br-bl  { bottom: -1px; left: -1px; border-bottom-width: 1px; border-left-width: 1px; }
-.panel .br-br  { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
-
-.panel-label {
-  font-family: var(--font-display);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--dim);
-  margin-bottom: var(--sp-3);
-}
-
-/* ── Nav bar ────────────────────────────────────────────────────────────── */
-.nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--sp-4) var(--sp-5);
-  border-bottom: 1px solid rgba(255,176,0,0.12);
-  gap: var(--sp-4);
-  flex-wrap: wrap;
-}
-.nav-wordmark {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--primary);
-  text-shadow: var(--glow-md);
-}
-.nav-right {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-}
-.nav-link {
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  color: var(--dim);
-  text-transform: uppercase;
-  border: none;
-  background: none;
-  cursor: pointer;
-  transition: color 160ms;
-}
-.nav-link:hover { color: var(--accent); text-decoration: none; }
-.nav-install-btn {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  background: transparent;
-  color: var(--accent);
-  border: 1px solid rgba(255,176,0,0.4);
-  padding: 6px 14px;
-  cursor: pointer;
-  transition: background 160ms, color 160ms;
-  white-space: nowrap;
-}
-.nav-install-btn:hover { background: var(--accent); color: var(--bg); text-decoration: none; }
-
-/* ── HERO ───────────────────────────────────────────────────────────────── */
-.hero {
-  padding: var(--sp-8) var(--sp-5) var(--sp-7);
-  text-align: center;
-  border-bottom: 1px solid rgba(255,176,0,0.1);
-  background:
-    radial-gradient(110% 80% at 50% -5%, rgba(255,176,0,0.045), transparent 60%),
-    var(--bg);
-}
-.hero-wordmark {
-  font-family: var(--font-display);
-  font-size: clamp(48px, 10vw, 96px);
-  font-weight: 700;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--primary);
-  text-shadow: var(--glow-display);
-  line-height: 1;
-  margin-bottom: var(--sp-6);
-  animation: flicker 8s ease-in-out infinite;
-}
-@keyframes flicker {
-  0%, 95%, 100% { opacity: 1; }
-  96%           { opacity: 0.88; }
-  97%           { opacity: 1; }
-  98%           { opacity: 0.92; }
-}
-.hero-tagline {
-  font-family: var(--font-display);
-  font-size: clamp(17px, 2.5vw, 22px);
-  font-weight: 400;
-  letter-spacing: 0.04em;
-  color: var(--primary);
-  text-shadow: var(--glow-sm);
-  margin-bottom: var(--sp-4);
-  max-width: 680px;
-  margin-left: auto;
-  margin-right: auto;
-}
-.hero-agents {
-  font-size: 13px;
-  letter-spacing: 0.08em;
-  color: var(--dim);
-  text-transform: uppercase;
-  margin-bottom: var(--sp-7);
-}
-.hero-agents span {
-  display: inline-block;
-  margin: 0 var(--sp-2);
-}
-.hero-agents .sep { color: rgba(199,120,0,0.35); }
-
-/* ── Install command ────────────────────────────────────────────────────── */
-.install-block {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
-  background: var(--recess);
-  border: 1px solid rgba(255,176,0,0.25);
-  padding: var(--sp-3) var(--sp-5);
-  margin-bottom: var(--sp-7);
-  position: relative;
-  cursor: pointer;
-  transition: border-color 160ms;
-}
-.install-block:hover { border-color: var(--accent); }
-.install-cmd {
-  font-family: var(--font-mono);
-  font-size: clamp(14px, 2.2vw, 18px);
-  color: var(--accent);
-  letter-spacing: 0.02em;
-  user-select: all;
-}
-.install-cmd .dollar { color: var(--dim); }
-.copy-btn {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  background: transparent;
-  color: var(--dim);
-  border: 1px solid rgba(255,176,0,0.25);
-  padding: 4px 10px;
-  cursor: pointer;
-  transition: color 160ms, border-color 160ms;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
-.copy-btn.copied { color: var(--ok); border-color: var(--ok); }
-
-/* ── Video wrapper ──────────────────────────────────────────────────────── */
-.video-wrap {
-  max-width: 860px;
-  margin: 0 auto;
-  position: relative;
-  border: 1px solid rgba(255,176,0,0.2);
-  background: var(--recess);
-  box-shadow: 0 0 0 1px rgba(255,176,0,0.06), 0 12px 48px rgba(0,0,0,0.7);
-}
-.video-wrap::before, .video-wrap::after,
-.video-wrap .br-bl, .video-wrap .br-br {
-  content: ''; position: absolute; width: 12px; height: 12px;
-  border-color: var(--primary); border-style: solid; border-width: 0;
-}
-.video-wrap::before { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
-.video-wrap::after  { top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px; }
-.video-wrap .br-bl  { bottom: -1px; left: -1px; border-bottom-width: 1px; border-left-width: 1px; }
-.video-wrap .br-br  { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
-.video-label {
-  position: absolute;
-  top: -1px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg);
-  padding: 0 var(--sp-3);
-  font-family: var(--font-display);
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--dim);
-  white-space: nowrap;
-}
-.hero-video {
-  width: 100%;
-  display: block;
-  background: #050300;
-}
-.video-notice {
-  padding: var(--sp-3) var(--sp-4);
-  font-size: 12px;
-  color: var(--dim);
-  text-align: center;
-  border-top: 1px solid rgba(255,176,0,0.1);
-  display: none; /* shown by JS if video fails */
-}
-
-/* ── Section layout ─────────────────────────────────────────────────────── */
-section {
-  padding: var(--sp-8) var(--sp-5);
-  border-bottom: 1px solid rgba(255,176,0,0.08);
-}
-section:last-of-type { border-bottom: none; }
-
-.section-label {
-  font-family: var(--font-display);
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--dim);
-  margin-bottom: var(--sp-6);
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-}
-.section-label::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: rgba(255,176,0,0.15);
-}
-
-/* ── PROOF stats ────────────────────────────────────────────────────────── */
-.proof-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--sp-4);
-  max-width: 1000px;
-  margin: 0 auto var(--sp-8);
-}
-.stat-card {
-  background: var(--surface);
-  border: 1px solid rgba(255,176,0,0.14);
-  padding: var(--sp-5) var(--sp-4);
-  text-align: center;
-  position: relative;
-}
-.stat-card::before, .stat-card::after,
-.stat-card .br-bl, .stat-card .br-br {
-  content: ''; position: absolute; width: 8px; height: 8px;
-  border-color: rgba(199,120,0,0.5); border-style: solid; border-width: 0;
-}
-.stat-card::before { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
-.stat-card::after  { top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px; }
-.stat-card .br-bl  { bottom: -1px; left: -1px; border-bottom-width: 1px; border-left-width: 1px; }
-.stat-card .br-br  { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
-.stat-number {
-  font-family: var(--font-display);
-  font-size: clamp(32px, 5vw, 52px);
-  font-weight: 700;
-  color: var(--primary);
-  line-height: 1;
-  margin-bottom: var(--sp-2);
-  /* numbers never glow per theme rule */
-}
-.stat-number.danger { color: var(--danger); }
-.stat-number.accent { color: var(--accent); }
-.stat-number.warn   { color: var(--warn); }
-.stat-label {
-  font-size: 12px;
-  color: var(--dim);
-  letter-spacing: 0.04em;
-  line-height: 1.4;
-}
-
-.proof-detail {
-  max-width: 860px;
-  margin: 0 auto;
-}
-.proof-row {
-  display: grid;
-  grid-template-columns: 3em 1fr auto;
-  align-items: baseline;
-  gap: var(--sp-3);
-  padding: var(--sp-3) 0;
-  border-bottom: 1px dashed rgba(255,176,0,0.1);
-  font-size: 13px;
-}
-.proof-row:last-child { border-bottom: none; }
-.proof-glyph { color: var(--dim); text-align: right; }
-.proof-text  { color: var(--primary); }
-.proof-text b { color: var(--accent); font-weight: 500; }
-.proof-count { color: var(--dim); font-size: 11px; white-space: nowrap; }
-
-/* ── HOW IT WORKS ───────────────────────────────────────────────────────── */
-.steps {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--sp-5);
-  max-width: 1000px;
-  margin: 0 auto;
-}
-.step {
-  background: var(--surface);
-  border: 1px solid rgba(255,176,0,0.14);
-  padding: var(--sp-5);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-}
-.step::before, .step::after, .step .br-bl, .step .br-br {
-  content: ''; position: absolute; width: 8px; height: 8px;
-  border-color: rgba(199,120,0,0.4); border-style: solid; border-width: 0;
-}
-.step::before { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
-.step::after  { top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px; }
-.step .br-bl  { bottom: -1px; left: -1px; border-bottom-width: 1px; border-left-width: 1px; }
-.step .br-br  { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
-.step-num {
-  font-family: var(--font-display);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  color: var(--dim);
-}
-.step-cmd {
-  font-family: var(--font-mono);
-  font-size: clamp(14px, 1.8vw, 18px);
-  color: var(--accent);
-  letter-spacing: 0.02em;
-  text-shadow: var(--glow-sm);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--recess);
-  border: 1px solid rgba(255,176,0,0.18);
-  display: inline-block;
-  width: fit-content;
-}
-.step-title {
-  font-family: var(--font-display);
-  font-size: 14px;
-  letter-spacing: 0.06em;
-  color: var(--primary);
-  font-weight: 400;
-}
-.step-desc {
-  font-size: 13px;
-  color: var(--dim);
-  line-height: 1.6;
-}
-.step-desc b { color: var(--primary); font-weight: 400; }
-
-/* The connector arrow between steps */
-.steps-connector {
-  display: none; /* shown in desktop layout via grid — we use a pseudo instead */
-}
-
-/* ── TRUST STRIP ────────────────────────────────────────────────────────── */
-.trust {
-  background: var(--surface);
-  border-top: 2px solid rgba(255,176,0,0.22);
-  border-bottom: 2px solid rgba(255,176,0,0.22);
-  padding: var(--sp-6) var(--sp-5);
-  text-align: center;
-}
-.trust-headline {
-  font-family: var(--font-display);
-  font-size: clamp(15px, 2vw, 20px);
-  letter-spacing: 0.08em;
-  color: var(--primary);
-  text-shadow: var(--glow-sm);
-  margin-bottom: var(--sp-5);
-  font-weight: 400;
-}
-.trust-items {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--sp-5);
-  max-width: 860px;
-  margin: 0 auto var(--sp-5);
-}
-.trust-item {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sp-3);
-  max-width: 200px;
-  text-align: left;
-}
-.trust-icon {
-  font-size: 18px;
-  flex-shrink: 0;
-  line-height: 1.4;
-}
-.trust-text {
-  font-size: 13px;
-  color: var(--dim);
-  line-height: 1.5;
-}
-.trust-text b { color: var(--primary); font-weight: 500; display: block; font-size: 13px; margin-bottom: 2px; }
-.trust-verdict {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--ok);
-  letter-spacing: 0.06em;
-  text-shadow: var(--glow-sm);
-  padding: var(--sp-2) var(--sp-5);
-  border: 1px solid rgba(51,255,102,0.25);
-  display: inline-block;
-  margin-top: var(--sp-2);
-}
-
-/* ── CTA FOOTER ─────────────────────────────────────────────────────────── */
-footer {
-  padding: var(--sp-8) var(--sp-5);
-  text-align: center;
-  background:
-    radial-gradient(110% 80% at 50% 100%, rgba(255,176,0,0.04), transparent 60%),
-    var(--bg);
-}
-.footer-wordmark {
-  font-family: var(--font-display);
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: 0.22em;
-  color: var(--primary);
-  text-shadow: var(--glow-md);
-  margin-bottom: var(--sp-3);
-}
-.footer-tagline {
-  font-size: 13px;
-  color: var(--dim);
-  margin-bottom: var(--sp-6);
-}
-.footer-install {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
-  background: var(--recess);
-  border: 1px solid rgba(255,176,0,0.3);
-  padding: var(--sp-3) var(--sp-5);
-  margin-bottom: var(--sp-6);
-  cursor: pointer;
-  transition: border-color 160ms;
-}
-.footer-install:hover { border-color: var(--accent); }
-.footer-install-cmd {
-  font-family: var(--font-mono);
-  font-size: 16px;
-  color: var(--accent);
-}
-.footer-install-cmd .dollar { color: var(--dim); }
-.footer-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--sp-5);
-  font-size: 13px;
-  letter-spacing: 0.04em;
-}
-.footer-links a {
-  color: var(--dim);
-  text-transform: uppercase;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  border-bottom: 1px solid rgba(199,120,0,0.25);
-  padding-bottom: 1px;
-  transition: color 160ms;
-}
-.footer-links a:hover { color: var(--accent); text-decoration: none; }
-.footer-legal {
-  margin-top: var(--sp-6);
-  font-size: 11px;
-  color: rgba(199,120,0,0.4);
-  letter-spacing: 0.02em;
-}
-
-/* ── Blink cursor (ambient detail) ──────────────────────────────────────── */
-.caret {
-  display: inline-block;
-  width: 0.6em;
-  height: 1em;
-  background: var(--accent);
-  vertical-align: -2px;
-  animation: blink 530ms steps(1) infinite;
-}
-@keyframes blink { 50% { opacity: 0; } }
-
-/* ── Scan line animation on stat cards (subtle) ──────────────────────────── */
-.stat-card::after {
-  /* override corner bracket — instead use a scan pass on hover */
-  top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px;
-}
-
-/* ── Scroll-reveal (CSS only: fade+slide via @keyframes + animation-delay) ─ */
-@media (prefers-reduced-motion: no-preference) {
-  .reveal {
-    opacity: 0;
-    transform: translateY(18px);
-    animation: reveal-in 0.55s ease forwards;
-  }
-  .reveal-1 { animation-delay: 0.05s; }
-  .reveal-2 { animation-delay: 0.15s; }
-  .reveal-3 { animation-delay: 0.25s; }
-  .reveal-4 { animation-delay: 0.35s; }
-}
-@keyframes reveal-in {
-  to { opacity: 1; transform: none; }
-}
-
-/* ── Responsive ─────────────────────────────────────────────────────────── */
-@media (max-width: 900px) {
-  .proof-grid { grid-template-columns: repeat(2, 1fr); }
-  .steps      { grid-template-columns: 1fr; gap: var(--sp-4); }
-}
-@media (max-width: 600px) {
-  .proof-grid { grid-template-columns: 1fr 1fr; }
-  .hero { padding: var(--sp-7) var(--sp-4) var(--sp-6); }
-  section { padding: var(--sp-6) var(--sp-4); }
-  footer  { padding: var(--sp-6) var(--sp-4); }
-  .nav    { padding: var(--sp-3) var(--sp-4); }
-  .trust-items { gap: var(--sp-4); }
-  .trust-item  { max-width: 160px; }
-  .install-block { padding: var(--sp-3) var(--sp-4); flex-wrap: wrap; gap: var(--sp-2); }
-  .footer-links { gap: var(--sp-4); }
-}
-@media (max-width: 420px) {
-  .proof-grid { grid-template-columns: 1fr; }
-  .hero-agents span { display: block; }
-  .hero-agents .sep { display: none; }
-}
-
-/* ── Focus ──────────────────────────────────────────────────────────────── */
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root { --amber: #F7A600; --ink: #1C1300; --panel: #17110A; --cream: #FFF3DC; --paper: #FFF6E2; --label: #8A5A00; --mono: 'IBM Plex Mono', Consolas, monospace; }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { background: var(--amber); color: var(--ink); font: 400 1.125rem/1.55 'IBM Plex Sans', system-ui, sans-serif; }
+a { color: inherit; text-underline-offset: 0.2em; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.wrap { width: min(1120px, 100% - 2.5rem); margin-inline: auto; }
+nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; align-items: center; padding: 1.5rem 0; font-weight: 700; }
+nav span { font: 900 1.35rem 'Orbitron', sans-serif; letter-spacing: 0.08em; margin-right: auto; }
+h1 { font-size: clamp(2.4rem, 6.6vw, 5rem); line-height: 1.12; letter-spacing: -0.02em; padding-top: clamp(1.5rem, 5vw, 3.5rem); }
+h1 mark { display: inline-block; background: var(--panel); color: #FFB000; padding: 0 0.25em; margin-top: 0.12em; border-radius: 0.14em; }
+.lead { max-width: 40rem; margin-top: 1.5rem; font-size: 1.3rem; }
+.install { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; margin: 2rem 0 3rem; padding: 1rem 1.25rem; background: var(--panel); color: var(--cream); border-radius: 12px; font: 600 1.1rem/1.6 var(--mono); }
+button { min-height: 44px; padding: 0 1.1rem; border: 0; border-radius: 8px; background: #FFB000; color: var(--ink); font: 700 1rem 'IBM Plex Sans', sans-serif; cursor: pointer; }
+button:hover { background: #FFC64A; }
+video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 14px; background: var(--panel); box-shadow: 0 30px 70px rgb(28 19 0 / 0.35); }
+section { padding-top: clamp(4rem, 9vw, 7rem); }
+h2 { font-size: clamp(1.8rem, 3.8vw, 2.7rem); line-height: 1.15; letter-spacing: -0.01em; max-width: 24ch; }
+p + p { margin-top: 1rem; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2.5rem clamp(2rem, 6vw, 5rem); align-items: start; }
+.two > div > h2 + p { margin-top: 1.25rem; }
+.note { background: var(--paper); border-radius: 14px; padding: 1.75rem 2rem 2rem; box-shadow: 0 20px 50px rgb(28 19 0 / 0.28); font: 400 1rem/1.5 var(--mono); }
+.note h3 { font: 700 1.35rem 'IBM Plex Sans', sans-serif; }
+.note dt { margin-top: 1.1rem; font: 700 0.95rem 'IBM Plex Sans', sans-serif; color: var(--label); }
+.note dd { margin: 0.15rem 0 0; }
+ol { list-style: none; padding: 0; margin-top: 2rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 2rem 3rem; }
+ol h3 { font-size: 1.35rem; margin-bottom: 0.4rem; }
+code { font-family: var(--mono); font-weight: 600; font-size: 0.95em; }
+footer { margin-top: clamp(4rem, 9vw, 7rem); padding: 3rem 0; background: var(--panel); color: var(--cream); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; }
+footer strong { font-size: 1.5rem; margin-right: auto; }
 </style>
 </head>
 <body>
+<div class="wrap">
+  <nav aria-label="Main">
+    <span>ALADEEN</span>
+    <a href="https://github.com/naqeebali-shamsi/Aladeen">GitHub</a>
+    <a href="https://www.npmjs.com/package/aladeen">npm</a>
+  </nav>
 
-<!-- CRT overlay: scanlines + vignette, pointer-events: none -->
-<div class="crt-overlay" aria-hidden="true"></div>
-
-<!-- ── Navigation ──────────────────────────────────────────────────────── -->
-<nav class="nav" aria-label="Site navigation">
-  <span class="nav-wordmark">ALADEEN</span>
-  <div class="nav-right">
-    <a class="nav-link" href="#how">How it works</a>
-    <a class="nav-link" href="https://npmjs.com/package/aladeen" target="_blank" rel="noopener">npm</a>
-    <a class="nav-install-btn" href="#install" onclick="copyInstall(event)">npm i -g aladeen</a>
-  </div>
-</nav>
-
-<!-- ── Hero ──────────────────────────────────────────────────────────────── -->
-<section class="hero" aria-labelledby="hero-heading">
-  <h1 class="hero-wordmark" id="hero-heading">ALADEEN</h1>
-
-  <p class="hero-tagline">See exactly where your coding agents get stuck.</p>
-
-  <p class="hero-agents">
-    <span>Claude Code</span><span class="sep"> · </span>
-    <span>Codex</span><span class="sep"> · </span>
-    <span>Gemini</span><span class="sep"> · </span>
-    <span>opencode</span>
-  </p>
-
-  <!-- Install command -->
-  <div id="install" class="install-block" role="button" tabindex="0" title="Click to copy" onclick="copyInstall(event)" onkeydown="if(event.key==='Enter')copyInstall(event)">
-    <code class="install-cmd"><span class="dollar">$ </span>npm i -g aladeen</code>
-    <button class="copy-btn" id="copy-btn-hero" aria-label="Copy install command">copy</button>
-  </div>
-  <br>
-
-  <!-- Demo video -->
-  <div class="video-wrap" role="region" aria-label="Product demo video">
-    <span class="video-label">ALADEEN // PRODUCT DEMO</span>
-    <div class="br-bl"></div>
-    <div class="br-br"></div>
-    <video
-      class="hero-video"
-      controls
-      preload="none"
-      poster="poster.jpg"
-      src="./aladeen-demo.mp4"
-      aria-label="Aladeen product demo"
-      onerror="document.querySelector('.video-notice').style.display='block'"
-    ></video>
-    <p class="video-notice" role="alert">
-      Video not found — drop <code>aladeen-demo.mp4</code> into this folder and refresh.
-    </p>
-  </div>
-</section>
-
-<!-- ── The Proof ─────────────────────────────────────────────────────────── -->
-<section id="proof" aria-labelledby="proof-heading">
-  <div class="bezel">
-    <div class="section-label" id="proof-heading">Real data from 199 sessions</div>
-
-    <div class="proof-grid">
-      <div class="stat-card reveal reveal-1">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="stat-number">199</div>
-        <div class="stat-label">agent sessions<br>ingested</div>
-      </div>
-      <div class="stat-card reveal reveal-2">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="stat-number accent">37</div>
-        <div class="stat-label">recurring failure<br>patterns found</div>
-      </div>
-      <div class="stat-card reveal reveal-3">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="stat-number warn">21×</div>
-        <div class="stat-label">the same error,<br>across 3 projects</div>
-      </div>
-      <div class="stat-card reveal reveal-4">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="stat-number danger">1710</div>
-        <div class="stat-label">edits to one file<br>in a 2-minute session</div>
-      </div>
+  <main>
+    <h1>Stop in one AI tool.<br><mark>Carry on in another.</mark></h1>
+    <p class="lead">Aladeen passes your work between Codex, Claude Code, Claude Desktop and OMP, so you don’t have to explain it all again.</p>
+    <div class="install">
+      <code>npm i -g aladeen<br>aladeen connect</code>
+      <button type="button" id="copy">Copy</button>
     </div>
+    <video controls playsinline preload="metadata" poster="poster.jpg" src="aladeen-launch.mp4" aria-label="74-second demo: one bug fix passed from Codex to Claude Code to OMP"></video>
 
-    <div class="proof-detail panel">
-      <div class="br-bl"></div><div class="br-br"></div>
-      <div class="panel-label">What those numbers actually mean</div>
-
-      <div class="proof-row">
-        <span class="proof-glyph">▸</span>
-        <span class="proof-text">
-          <b>Codex kept hitting the same PowerShell tool error</b> —
-          21 separate runs, three different projects, exact same fingerprint.
-          Nobody noticed until the report surfaced it.
-        </span>
-        <span class="proof-count">f62bd339</span>
+    <section class="two">
+      <div>
+        <h2>The next tool gets a note, not a blank page</h2>
+        <p>When work pauses, your tool saves a short note. The next one reads it before it starts.</p>
+        <p>The part people forget to pass on is what already failed. In this real note, Codex recorded that simple rounding was wrong. Claude Code read it and reused the version that worked.</p>
       </div>
-
-      <div class="proof-row">
-        <span class="proof-glyph">▸</span>
-        <span class="proof-text">
-          One catastrophic lint→fix-lint loop: <b>the agent edited a single file
-          1,710 times</b> in two minutes, racking up 1,930 worktree collision errors
-          before giving up.
-        </span>
-        <span class="proof-count">690cbbfe</span>
+      <div class="note">
+        <h3>Note from Codex</h3>
+        <dl>
+          <dt>Decided</dt><dd>Use whole cents internally and no decimal library</dd>
+          <dt>Didn’t work</dt><dd>Simple Math.round undercharged a 29% surcharge on 50 cents</dd>
+          <dt>Next step</dt><dd>fix their rounding using whole cents and rerun node --test</dd>
+        </dl>
       </div>
+    </section>
 
-      <div class="proof-row">
-        <span class="proof-glyph">▸</span>
-        <span class="proof-text">
-          The fix was one line: <b>run <code>npm install</code> inside the git worktree
-          before the lint step.</b> Aladeen found it, cited the source line, and
-          marked it KNOWN FIX.
-        </span>
-        <span class="proof-count">KNOWN FIX</span>
+    <section>
+      <h2>Set up once</h2>
+      <ol>
+        <li><h3>Connect</h3><code>aladeen connect</code> shows every change before it makes it. <code>aladeen disconnect</code> takes it out again.</li>
+        <li><h3>Work as usual</h3>Your tools are asked to save a note when work pauses. If one forgets, tell it to save a handoff.</li>
+        <li><h3>Say “continue”</h3>Open another tool in the same project. In Claude Desktop chats, name Aladeen and the project folder.</li>
+      </ol>
+    </section>
+
+    <section class="two">
+      <div>
+        <h2>It also shows what keeps going wrong</h2>
+        <p>Aladeen can read the sessions already on your computer from Claude Code, Codex, OMP, Cursor, Gemini CLI and opencode. <code>aladeen report</code> groups the failures that keep coming back.</p>
+        <p><code>aladeen coach</code> looks at your working habits. When there isn’t enough evidence for a claim, it says so.</p>
       </div>
-
-      <div class="proof-row">
-        <span class="proof-glyph">▸</span>
-        <span class="proof-text">
-          When there isn't enough history yet, Aladeen says so. <b>No invented
-          fixes. No confidence theater.</b> "Not enough history yet" is an honest
-          answer.
-        </span>
-        <span class="proof-count">TIER 4</span>
+      <div>
+        <h2>Where your data goes</h2>
+        <p>Notes and session history are stored on your computer. There is no account, and Aladeen uploads nothing.</p>
+        <p>When an AI tool reads a note, that text goes to the tool’s AI provider, like the rest of your chat. Aladeen removes the secrets it recognises from imported sessions, but it can miss some.</p>
       </div>
-    </div>
-  </div>
-</section>
-
-<!-- ── How it works ──────────────────────────────────────────────────────── -->
-<section id="how" aria-labelledby="how-heading">
-  <div class="bezel">
-    <div class="section-label" id="how-heading">Three commands</div>
-
-    <div class="steps">
-
-      <div class="step">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="step-num">STEP 01</div>
-        <code class="step-cmd">aladeen ingest</code>
-        <div class="step-title">Read your session logs</div>
-        <div class="step-desc">
-          Points at your existing <code>~/.claude/</code>, <code>~/.codex/</code>,
-          or opencode log dir. Reads everything locally —
-          <b>never uploads, never phones home.</b>
-          Parses tool calls, errors, timings, and file edits from raw session JSON.
-        </div>
-      </div>
-
-      <div class="step">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="step-num">STEP 02</div>
-        <code class="step-cmd">aladeen report</code>
-        <div class="step-title">See the recurring patterns</div>
-        <div class="step-desc">
-          Groups sessions by error shape, not just outcome.
-          Shows you <b>which failures repeat</b>, how often, and across which
-          projects. Edit loops, tool failures, auth errors — all surfaced
-          with a fingerprint you can drill into.
-        </div>
-      </div>
-
-      <div class="step">
-        <div class="br-bl"></div><div class="br-br"></div>
-        <div class="step-num">STEP 03</div>
-        <code class="step-cmd">aladeen remedy &lt;fp&gt;</code>
-        <div class="step-title">Get an honest fix</div>
-        <div class="step-desc">
-          Four tiers: <b>KNOWN FIX</b> with file:line citation,
-          medium/low confidence suggestions, or a frank "not enough history yet."
-          <b>Read-only by default</b> — it suggests, and on <code>--apply</code> runs a
-          proven fix in an isolated worktree. You stay in control.
-        </div>
-      </div>
-
-    </div>
-  </div>
-</section>
-
-<!-- ── Trust strip ───────────────────────────────────────────────────────── -->
-<div class="trust" id="trust" role="region" aria-label="Privacy and security guarantees">
-  <p class="trust-headline">Your sessions never leave your machine.</p>
-
-  <div class="trust-items">
-    <div class="trust-item">
-      <span class="trust-icon" aria-hidden="true">&#9632;</span>
-      <div class="trust-text">
-        <b>100% local</b>
-        Reads from your existing log dirs. No servers, no accounts, no telemetry.
-      </div>
-    </div>
-    <div class="trust-item">
-      <span class="trust-icon" aria-hidden="true">&#9632;</span>
-      <div class="trust-text">
-        <b>Read-only by default</b>
-        Never writes to your session files, never touches your working tree.
-        By default it only observes.
-      </div>
-    </div>
-    <div class="trust-item">
-      <span class="trust-icon" aria-hidden="true">&#9632;</span>
-      <div class="trust-text">
-        <b>Runs only on your command</b>
-        Suggestions are read-only. With <code>--apply</code>, proven fixes (today: dependency
-        repairs) run in a throwaway worktree — your tree untouched, nothing merged.
-      </div>
-    </div>
-    <div class="trust-item">
-      <span class="trust-icon" aria-hidden="true">&#9632;</span>
-      <div class="trust-text">
-        <b>Free forever</b>
-        <code>npm i -g aladeen</code> and you're done. No paywalled features, no SaaS tier.
-      </div>
-    </div>
-  </div>
-
-  <div class="trust-verdict" role="status">
-    &#9632;&nbsp; ALL DATA STAYS ON DISK &nbsp;&#9632;
-  </div>
+    </section>
+  </main>
 </div>
 
-<!-- ── CTA footer ────────────────────────────────────────────────────────── -->
-<footer id="cta" role="contentinfo">
-  <div class="footer-wordmark">ALADEEN</div>
-  <p class="footer-tagline">Stop debugging your agent blindly.<span class="caret" aria-hidden="true"></span></p>
-
-  <div class="footer-install" role="button" tabindex="0" title="Click to copy" onclick="copyInstallFooter(event)" onkeydown="if(event.key==='Enter')copyInstallFooter(event)">
-    <code class="footer-install-cmd">
-      <span class="dollar">$ </span>npm i -g aladeen
-    </code>
-    <button class="copy-btn" id="copy-btn-footer" aria-label="Copy install command">copy</button>
+<footer>
+  <div class="wrap">
+    <strong>Stop here. Continue there.</strong>
+    <a href="https://github.com/naqeebali-shamsi/Aladeen">Read the code</a>
+    <a href="https://www.npmjs.com/package/aladeen">Get it on npm</a>
+    <span>Free, MIT licence</span>
   </div>
-
-  <div class="footer-links">
-    <a href="https://npmjs.com/package/aladeen" target="_blank" rel="noopener">
-      npm package
-    </a>
-    <a href="https://www.producthunt.com/posts/aladeen" target="_blank" rel="noopener">
-      Product Hunt
-    </a>
-    <a href="#how">How it works</a>
-    <a href="#trust">Privacy</a>
-  </div>
-
-  <p class="footer-legal">
-    MIT &nbsp;·&nbsp; Local-first &nbsp;·&nbsp; No signup required
-  </p>
 </footer>
 
 <script>
-// ── Copy-to-clipboard ───────────────────────────────────────────────────
-function copyInstall(e) {
-  e.preventDefault();
-  navigator.clipboard.writeText('npm i -g aladeen').then(function() {
-    var btn = document.getElementById('copy-btn-hero');
-    if (btn) { btn.textContent = 'copied!'; btn.classList.add('copied'); }
-    setTimeout(function() {
-      var b = document.getElementById('copy-btn-hero');
-      if (b) { b.textContent = 'copy'; b.classList.remove('copied'); }
-    }, 2000);
-  }).catch(function() {
-    // Fallback: select the text
-    var range = document.createRange();
-    var el = document.querySelector('.install-cmd');
-    if (el) { range.selectNode(el); window.getSelection().removeAllRanges(); window.getSelection().addRange(range); }
-  });
-}
-
-function copyInstallFooter(e) {
-  e.preventDefault();
-  navigator.clipboard.writeText('npm i -g aladeen').then(function() {
-    var btn = document.getElementById('copy-btn-footer');
-    if (btn) { btn.textContent = 'copied!'; btn.classList.add('copied'); }
-    setTimeout(function() {
-      var b = document.getElementById('copy-btn-footer');
-      if (b) { b.textContent = 'copy'; b.classList.remove('copied'); }
-    }, 2000);
-  });
-}
-
-// ── Respect prefers-reduced-motion ─────────────────────────────────────
-if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-  document.documentElement.style.setProperty('--scan-alpha', '0');
-  document.documentElement.style.setProperty('--vignette-alpha', '0.3');
-  var style = document.createElement('style');
-  style.textContent = '.crt-overlay { display: none; } .hero-wordmark { animation: none; } .caret { animation: none; } .reveal { opacity: 1; transform: none; animation: none; }';
-  document.head.appendChild(style);
-}
-
-// ── Intersection Observer for scroll-reveal ─────────────────────────────
-if ('IntersectionObserver' in window) {
-  var obs = new IntersectionObserver(function(entries) {
-    entries.forEach(function(entry) {
-      if (entry.isIntersecting) {
-        entry.target.style.animationPlayState = 'running';
-        obs.unobserve(entry.target);
-      }
-    });
-  }, { threshold: 0.1 });
-  document.querySelectorAll('.reveal').forEach(function(el) {
-    el.style.animationPlayState = 'paused';
-    obs.observe(el);
-  });
-}
+const button = document.getElementById('copy');
+button.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText('npm i -g aladeen\naladeen connect');
+    button.textContent = 'Copied';
+  } catch {
+    button.textContent = 'Select the text to copy';
+  }
+  setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+});
 </script>
 </body>
 </html>
