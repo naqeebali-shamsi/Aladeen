@@ -1,6 +1,6 @@
 {
   "name": "aladeen",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Learn locally from AI coding sessions across tools, pick up work in another tool, and see what works for you.",
   "type": "module",
   "main": "dist/index.js",

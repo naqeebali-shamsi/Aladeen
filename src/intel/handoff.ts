@@ -46,18 +46,28 @@ export class HandoffStore {
 
   async save(identity: ProjectIdentity, input: HandoffInput, now: Date): Promise<Handoff> {
     const raw = HandoffSchema.parse({ ...input, schemaVersion: '1', id: randomUUID(), projectId: identity.projectId, projectLabel: identity.label, createdAt: now.toISOString() });
+    const handoff = this.scrub(raw);
+    const dir = this.directory(identity.projectId);
+    await mkdir(dir, { recursive: true });
+    const filename = `${handoff.createdAt.replace(/[^\w.-]/g, '-')}-${handoff.id}.json`;
+    await this.write(path.join(dir, filename), handoff);
+    const names = (await readdir(dir)).filter((name) => name.endsWith('.json')).sort().reverse();
+    await Promise.all(names.slice(50).map((name) => unlink(path.join(dir, name))));
+    return handoff;
+  }
+
+  private scrub(raw: Handoff): Handoff {
     const scrub = (value: string) => this.scrubber.scrubMessage(value).text;
-    const handoff = HandoffSchema.parse({
+    return HandoffSchema.parse({
       schemaVersion: scrub(raw.schemaVersion), id: scrub(raw.id), projectId: scrub(raw.projectId),
       projectLabel: scrub(raw.projectLabel), app: scrub(raw.app), createdAt: scrub(raw.createdAt),
       goal: scrub(raw.goal), decisions: raw.decisions.map(scrub),
       filesChanged: raw.filesChanged.map((file) => scrub(this.scrubber.scrubPath(file))),
       failedAttempts: raw.failedAttempts.map(scrub), openQuestions: raw.openQuestions.map(scrub), nextStep: scrub(raw.nextStep),
     });
-    const dir = this.directory(identity.projectId);
-    await mkdir(dir, { recursive: true });
-    const filename = `${handoff.createdAt.replace(/[^\w.-]/g, '-')}-${handoff.id}.json`;
-    const target = path.join(dir, filename);
+  }
+
+  private async write(target: string, handoff: Handoff): Promise<void> {
     const temp = `${target}.${randomUUID()}.tmp`;
     try {
       await writeFile(temp, JSON.stringify(handoff, null, 2), { encoding: 'utf8', flag: 'wx' });
@@ -65,9 +75,31 @@ export class HandoffStore {
     } finally {
       await unlink(temp).catch(() => undefined);
     }
-    const names = (await readdir(dir)).filter((name) => name.endsWith('.json')).sort().reverse();
-    await Promise.all(names.slice(50).map((name) => unlink(path.join(dir, name))));
-    return handoff;
+  }
+
+  /** Applies the current redaction rules to saved handoffs. Returns how many could not be cleaned. */
+  async rescrub(): Promise<number> {
+    const root = path.join(this.homeDir, 'handoffs');
+    let names: string[];
+    try { names = await readdir(root, { recursive: true }); } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return 0;
+      throw error;
+    }
+    let failed = 0;
+    for (const name of names.filter((entry) => entry.endsWith('.json'))) {
+      const file = path.join(root, name);
+      try {
+        const before = HandoffSchema.safeParse(JSON.parse(await readFile(file, 'utf8')));
+        if (!before.success) continue;
+        const after = this.scrub(before.data);
+        if (JSON.stringify(after) !== JSON.stringify(before.data)) await this.write(file, after);
+      } catch (error) {
+        // Damaged files are never shown, and retrying them would slow every sync.
+        if (error instanceof SyntaxError || (error instanceof Error && 'code' in error && error.code === 'ENOENT')) continue;
+        failed++;
+      }
+    }
+    return failed;
   }
 
   private async readEntries(projectId: string): Promise<Array<{ filename: string; handoff: Handoff }>> {

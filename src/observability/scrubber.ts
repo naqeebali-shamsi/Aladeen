@@ -8,7 +8,7 @@ import type { Scrubbing } from './session-trace.js';
 // trivial grep + replay.
 
 export const SCRUBBER_VERSIONS = {
-  secret: '5',
+  secret: '6',
   'path-home': '2',
   'env-value': '1',
   pii: '1',
@@ -19,27 +19,53 @@ export const SCRUBBER_VERSIONS = {
 // High-confidence secret patterns. False negatives are acceptable here (a
 // stronger pass can be added later and re-run); false positives are not, so
 // we keep patterns conservative.
-const SECRET_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
-  { name: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
-  { name: 'openai-key', re: /\bsk-[A-Za-z0-9_-]{32,}\b/g },
-  { name: 'github-pat', re: /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
-  { name: 'github-pat-classic', re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g },
-  { name: 'aws-key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
-  { name: 'google-api', re: /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g },
-  { name: 'google-oauth', re: /\bGOCSPX-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g },
-  { name: 'slack-token', re: /\b(?:xox[abprs]-|xapp-)[A-Za-z0-9-]{10,}\b/g },
-  { name: 'slack-webhook', re: /\bhooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g },
-  { name: 'stripe', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g },
-  { name: 'npm', re: /\bnpm_[A-Za-z0-9]{20,}\b/g },
-  { name: 'gitlab', re: /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g },
-  { name: 'huggingface', re: /\bhf_[A-Za-z0-9]{20,}\b/g },
-  { name: 'twilio', re: /\b(?:SK|AC)[a-fA-F0-9]{32}\b/g },
-  { name: 'sendgrid', re: /\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
-  { name: 'telegram', re: /\b[0-9]{8,12}:[A-Za-z0-9_-]{35}\b/g },
-  { name: 'jwt', re: /\beyJ[A-Za-z0-9_-]{5,2048}\.[A-Za-z0-9_-]{8,2048}\.(?:[A-Za-z0-9_-]{8,2048})?(?![A-Za-z0-9_-])/g },
-  { name: 'private-key-block', re: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z ]{0,40}PRIVATE KEY-----/g },
+//
+// START also accepts a key straight after an escaped line break ("\\nsk-..."),
+// where the "n" would otherwise read as part of the key's own word.
+const START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))`;
+const END = String.raw`(?![A-Za-z0-9_-])`;
+const key = (body: string): RegExp => new RegExp(START + body, 'g');
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  key(String.raw`sk-ant-[A-Za-z0-9_-]{20,}`), // Anthropic
+  key(String.raw`sk-[A-Za-z0-9_-]{32,}`), // OpenAI, OpenRouter
+  key(String.raw`gh[pousr]_[A-Za-z0-9]{20,}\b`),
+  key(String.raw`github_pat_[A-Za-z0-9_]{20,}`),
+  key(String.raw`(?:AKIA|ASIA)[0-9A-Z]{16}\b`), // AWS
+  key(String.raw`AIza[A-Za-z0-9_-]{35}` + END), // Google API
+  key(String.raw`AQ\.A[A-Za-z0-9_-]{40,}`), // Google API, newer format
+  key(String.raw`GOCSPX-[A-Za-z0-9_-]{20,}`), // Google OAuth client
+  key(String.raw`ya29\.[A-Za-z0-9_-]{30,}`), // Google OAuth access
+  key(String.raw`(?:xox[abprs]-|xapp-)[A-Za-z0-9-]{10,}`), // Slack
+  key(String.raw`hooks\.slack\.com/services/[A-Za-z0-9/_-]+`),
+  key(String.raw`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b`), // Stripe
+  key(String.raw`whsec_[A-Za-z0-9+/=]{24,}`), // Stripe and Svix webhooks
+  key(String.raw`sb_secret_[A-Za-z0-9_-]{20,}`), // Supabase; sb_publishable_ is public by design
+  key(String.raw`sbp_[a-f0-9]{40}\b`), // Supabase account
+  key(String.raw`npg_[A-Za-z0-9]{10,}\b`), // Neon
+  key(String.raw`npm_[A-Za-z0-9]{20,}\b`),
+  key(String.raw`glpat-[A-Za-z0-9_-]{20,}`), // GitLab
+  key(String.raw`hf_[A-Za-z0-9]{20,}\b`), // Hugging Face
+  key(String.raw`gsk_[A-Za-z0-9]{40,}\b`), // Groq
+  key(String.raw`xai-[A-Za-z0-9]{60,}\b`),
+  key(String.raw`pplx-[A-Za-z0-9]{40,}\b`), // Perplexity
+  key(String.raw`r8_[A-Za-z0-9]{37}\b`), // Replicate
+  key(String.raw`sk_[a-f0-9]{48}\b`), // ElevenLabs
+  key(String.raw`re_[A-Za-z0-9]{6,12}_[A-Za-z0-9]{20,}\b`), // Resend
+  key(String.raw`nfp_[A-Za-z0-9]{36,}\b`), // Netlify
+  key(String.raw`do[opr]_v1_[a-f0-9]{64}\b`), // DigitalOcean
+  key(String.raw`dckr_pat_[A-Za-z0-9_-]{20,}`), // Docker
+  key(String.raw`pypi-AgE[A-Za-z0-9_-]{50,}`),
+  key(String.raw`shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b`), // Shopify
+  key(String.raw`lin_(?:api|oauth)_[A-Za-z0-9]{40,}\b`), // Linear
+  key(String.raw`ntn_[A-Za-z0-9]{40,}\b`), // Notion
+  key(String.raw`(?:SK|AC)[a-fA-F0-9]{32}\b`), // Twilio
+  key(String.raw`SG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), // SendGrid
+  key(String.raw`[0-9]{8,12}:[A-Za-z0-9_-]{35}` + END), // Telegram
+  key(String.raw`eyJ[A-Za-z0-9_-]{5,2048}\.[A-Za-z0-9_-]{8,2048}\.(?:[A-Za-z0-9_-]{8,2048})?` + END), // JWT
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z ]{0,40}PRIVATE KEY-----/g,
   // Tools often cut long output, leaving a key without its END line.
-  { name: 'private-key-cut-off', re: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:\\{1,4}[nr]|[\sA-Za-z0-9+/=]){20,}/g },
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:\\{1,4}[nr]|[\sA-Za-z0-9+/=]){20,}/g,
 ];
 
 const SECRET_NAME = /api_?key|secret|token|password|passwd|passphrase|pwd|private_?key|access_?key|(?:^|_)(?:pass|credentials|dsn)$/i;
@@ -151,7 +177,7 @@ export class Scrubber {
 
     let text = input;
 
-    for (const { re } of SECRET_PATTERNS) {
+    for (const re of SECRET_PATTERNS) {
       text = text.replace(re, () => {
         counts.secret += 1;
         return '[REDACTED:secret]';

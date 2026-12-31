@@ -40,11 +40,31 @@ describe('Scrubber', () => {
       'SG.' + 'j'.repeat(22) + '.' + 'k'.repeat(43),
       'ASIA' + 'A'.repeat(16),
       '123456789:' + 'm'.repeat(35),
+      'sb_' + 'secret_' + 'n'.repeat(22) + '_' + 'p'.repeat(8),
+      'sbp_' + 'a'.repeat(40),
+      'sk_' + 'a'.repeat(48),
+      'npg_' + 'q'.repeat(12),
+      'whsec_' + 'r'.repeat(32),
+      'AQ.' + 'A' + 's'.repeat(45),
+      'ya29.' + 't'.repeat(40),
+      're_' + 'u'.repeat(8) + '_' + 'v'.repeat(24),
+      'gsk_' + 'w'.repeat(52),
     ];
     for (const value of values) {
       expect(s.scrubMessage(value).text, value.slice(0, 4)).toBe('[REDACTED:secret]');
+      for (const escape of ['n', 'r', 't']) {
+        expect(s.scrubMessage('line\\' + escape + value).text, value.slice(0, 4)).toBe('line\\' + escape + '[REDACTED:secret]');
+      }
     }
-    expect(s.manifest().passes.find((pass) => pass.reason === 'secret')?.version).toBe('5');
+    expect(s.manifest().passes.find((pass) => pass.reason === 'secret')?.version).toBe('6');
+  });
+
+  it('keeps public keys and ordinary names that only resemble secrets', () => {
+    const s = new Scrubber({ homeDir: '' });
+    for (const input of [
+      'sb_publishable_' + 'n'.repeat(31), 'sb_secret_key', 'task-' + 'a'.repeat(40), 're_render_component',
+      'xsk_' + 'a'.repeat(48), 'npg_version', 'whsec_placeholder', 'https://example.test/assets/ask-' + 'b'.repeat(40),
+    ]) expect(s.scrubMessage(input).text, input).toBe(input);
   });
 
   it('redacts URL credentials, authorization and assignment values without losing context', () => {

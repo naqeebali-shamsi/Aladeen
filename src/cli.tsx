@@ -360,6 +360,7 @@ program
     }
     console.log(`Relinked: ${summary.relinked}`);
     if (opts.adopt) console.log(`Adopted: ${summary.adopted}`);
+    if (summary.cleaned) console.log(`Cleaned with newer redaction rules: ${summary.cleaned}`);
     const localDir = path.join(opts.repoRoot, '.aladeen');
     const localIsReal = await Promise.all([localDir, path.join(localDir, 'ingested')].map(dir => lstat(dir).then(info => info.isDirectory()).catch(() => false)));
     if (!opts.adopt && localIsReal.every(Boolean) && (await new IngestStorage(opts.repoRoot).listSessionIds()).length) {

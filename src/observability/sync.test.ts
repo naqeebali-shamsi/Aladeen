@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import { ProjectLinkStore } from './project-links.js';
 import { createSources } from './sources.js';
 import { computeDigest } from './digest.js';
 import { computeFacts } from '../intel/facts.js';
+import { HandoffStore } from '../intel/handoff.js';
 import { ProjectResolver } from './project-identity.js';
 
 const old = new Date('2020-01-01T00:00:00Z');
@@ -134,6 +135,56 @@ describe('runSync', () => {
       expect(JSON.stringify(await storage.loadTrace(result.trace.sessionId))).not.toContain(token);
       expect(await storage.loadStoredFacts(result.trace.sessionId)).not.toBeNull();
       expect((await runSync(opts)).adopted).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('cleans stored sessions and handoffs whose original logs are gone, once', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'sync-clean-'));
+    try {
+      const file = path.join(root, 'conversations.json');
+      await writeFile(file, JSON.stringify([{ id: 'conversation', mapping: {} }]));
+      const result = await (await createSources(root, { homeDir: root }).chatgpt.list(file))[0].ingest();
+      if (!result) throw new Error('Expected conversation');
+      const token = 'sb_' + 'secret_' + 'A'.repeat(22) + '_' + 'B'.repeat(8);
+      const { trace } = result;
+      trace.events.push({ kind: 'user_message', seq: 0, text: `use ${token} here`, source: { kind: 'chatgpt-export', file: 'synthetic.json' } });
+      trace.scrubbing = { passes: [{ reason: 'secret', version: '5' }] };
+      const storage = new IngestStorage(root);
+      await storage.writeTrace(trace);
+      await storage.writeDigest(computeDigest(trace));
+      await storage.writeFacts(computeFacts(trace));
+      const handoffs = new HandoffStore(storage.dataDir);
+      const identity = { projectId: 'synthetic', label: 'synthetic', source: 'cwd' as const };
+      const saved = await handoffs.save(identity, { app: 'codex', goal: 'GOAL', decisions: [], filesChanged: [], failedAttempts: [], openQuestions: [], nextStep: 'next' }, old);
+      const [folder] = await readdir(path.join(storage.dataDir, 'handoffs'));
+      const [name] = await readdir(path.join(storage.dataDir, 'handoffs', folder));
+      await writeFile(path.join(storage.dataDir, 'handoffs', folder, name), JSON.stringify({ ...saved, goal: token }));
+
+      await writeFile(path.join(storage.dataDir, 'handoffs', folder, 'damaged.json'), '{');
+
+      const opts = { repoRoot: root, storage, sources: [] as const, homeDir: root };
+      expect((await runSync(opts)).cleaned).toBe(1);
+      const stored = JSON.stringify([await storage.loadTrace(trace.sessionId), await storage.loadStoredFacts(trace.sessionId)]);
+      expect(stored).not.toContain(token);
+      expect(stored).toContain('use [REDACTED:secret] here');
+      expect(await handoffs.list('synthetic')).toEqual([{ ...saved, goal: '[REDACTED:secret]' }]);
+      expect((await runSync(opts)).cleaned).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('leaves sessions alone when a newer Aladeen already cleaned them', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'sync-newer-'));
+    try {
+      const chats = path.join(root, 'gemini', 'tmp', 'p', 'chats');
+      await mkdir(chats, { recursive: true });
+      await session(path.join(chats, 'session-one.json'), 'hello');
+      const opts = { repoRoot: root, storage: new IngestStorage(root), homeDir: root, env: {}, sources: ['gemini'] as const, paths: { gemini: path.join(root, 'gemini') } };
+      await runSync(opts);
+      const stateFile = path.join(root, '.aladeen', 'ingested', 'sync-state.json');
+      const state: Record<string, { scrubber: string }> = JSON.parse(await readFile(stateFile, 'utf8'));
+      for (const entry of Object.values(state)) if ('scrubber' in entry) entry.scrubber = '999';
+      await writeFile(stateFile, JSON.stringify(state));
+      expect((await runSync(opts)).sources[0]).toMatchObject({ unchanged: 1, imported: 0 });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
